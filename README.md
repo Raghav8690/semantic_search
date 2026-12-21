@@ -1,0 +1,45 @@
+# RV Transactions — Semantic Search (learning project)
+
+Adaptive hybrid search over the `rv_transactions` Elasticsearch index:
+ BM25 ∥ dense-vector kNN (`intfloat/multilingual-e5-base`, 768 dims, ONNX int8 on CPU),
+ app-side RRF fusion, exact-ID routing, plus a React UI.
+
+## Architecture
+- `export.py` — export source index to `exports/rv_transactions.jsonl` (+ mapping)
+- `pipeline/preprocess.py` — Recipe A `search_text`: cleaned buyer/seller names (from
+  `.latin`), English property description, building, coalesced location; PANs excluded
+- `pipeline/embedder.py` — ONNX e5 embedder (mean pooling, L2-normalized, length-sorted batches)
+- `pipeline/index_pilot.py` — strided sample → embed → bulk into `rv_transactions_semantic_v1`
+- `backend/` — FastAPI adaptive router (Auto = exact → lexical-first → semantic fallback /
+  parallel hybrid for NL; manual Keyword/Hybrid overrides), RRF fusion, filters on both branches
+- `frontend/` — Vite + React + TypeScript + Tailwind UI
+- `eval/` — judged-query generation + Recall@10 comparison per mode
+
+## Run
+```bash
+# 1. config: set ELASTICSEARCH_HOST (and INDEX) in .env
+# 2. Python env
+uv venv .venv --python 3.14 --seed
+uv pip install --python .venv/bin/python -r requirements.txt
+
+# 3. Pilot index (10k strided docs; ~30-45 min on 8-core CPU @ ~5 docs/s)
+.venv/bin/python -m pipeline.index_pilot --limit 10000 --stride 20 --recreate
+
+# 4. Backend (port 8000)
+.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+
+# 5. Frontend (port 5173)
+cd frontend && npm install && npm run dev
+
+# 6. Evaluation (open http://localhost:5173 )
+.venv/bin/python -m eval.make_queries   # build judged set from pilot docs
+.venv/bin/python -m eval.evaluate       # keyword vs hybrid vs auto Recall@10
+```
+
+## Notes
+- Benchmark (i5-8350U, 8 threads): int8 ONNX ≈ 3.9–5.8 docs/s, fp32 faster nowhere;
+  int8-vs-fp32 embedding cosine ≈ 0.96. Full 200k would take ~10–14 hrs on this CPU —
+  run the 10k pilot evaluation first, then decide (GPU/server/quantization).
+- Original index is never modified; the new index is alias-ready
+  (`rv_transactions_semantic_v1`) for rollback-safe cutover later.
+- Vectors are excluded from search responses (`_source` excludes `combined_vector`).

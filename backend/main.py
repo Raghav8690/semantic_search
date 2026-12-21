@@ -1,0 +1,65 @@
+"""FastAPI serving layer: adaptive hybrid search API for the React UI."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from fastapi import FastAPI, Query
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from backend.search_service import SearchService  # noqa: E402
+
+app = FastAPI(title="rv_transactions semantic search")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+service = SearchService()
+
+
+class SearchRequest(BaseModel):
+    q: str = Field(min_length=1, max_length=500)
+    mode: str = Field(default="auto", pattern="^(auto|keyword|hybrid)$")
+    size: int = Field(default=10, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=500)
+    facets: bool = False
+    property_type: list[str] | None = None
+    property_category: list[str] | None = None
+    district_name: list[str] | None = None
+    taluka: list[str] | None = None
+    village: list[str] | None = None
+    pincode: list[str] | None = None
+    year: list[str] | None = None
+    min_market_value: float | None = None
+    max_market_value: float | None = None
+
+
+@app.get("/api/health")
+def health():
+    return service.health()
+
+
+@app.post("/api/search")
+def search(req: SearchRequest):
+    filters = {k: v for k, v in req.model_dump().items()
+               if k in ("property_type", "property_category", "district_name", "taluka", "village",
+                        "pincode", "year", "min_market_value", "max_market_value") and v not in (None, [])}
+    return service.search(req.q, mode=req.mode, filters=filters, size=req.size, offset=req.offset, facets=req.facets)
+
+
+@app.get("/api/search")
+def search_get(
+    q: str = Query(min_length=1, max_length=500),
+    mode: str = Query(default="auto"),
+    size: int = Query(default=10, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+):
+    return service.search(q, mode=mode if mode in ("auto", "keyword", "hybrid") else "auto",
+                          size=size, offset=offset)

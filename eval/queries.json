@@ -1,0 +1,80 @@
+[
+  {
+    "class": "exact_serial",
+    "query": "2120/2025",
+    "expected_ids": [
+      "0rEtcZoBAnwIb07So_HQ"
+    ],
+    "note": ""
+  },
+  {
+    "class": "exact_id",
+    "query": "68cbaaf1e00935f5f16e8796",
+    "expected_ids": [
+      "0rEtcZoBAnwIb07So_HQ"
+    ],
+    "note": ""
+  },
+  {
+    "class": "buyer_name",
+    "query": "Appaso Hariba Vharagara",
+    "expected_ids": [
+      "Qq8E3JkBmH48qN6ADzTf"
+    ],
+    "note": ""
+  },
+  {
+    "class": "seller_name",
+    "query": "Khamdu Babruvana Ghuge",
+    "expected_ids": [
+      "8LAI3JkBmH48qN6AY2oc"
+    ],
+    "note": ""
+  },
+  {
+    "class": "building_name",
+    "query": "BLOCK NO 1",
+    "expected_ids": [
+      "GrEtcZoBAnwIb07So_LQ"
+    ],
+    "note": ""
+  },
+  {
+    "class": "nl_property",
+    "query": "agricultural land in tebhurni village",
+    "expected_ids": [
+      "1bAI3JkBmH48qN6A6IlE"
+    ],
+    "note": ""
+  },
+  {
+    "class": "nl_property_type",
+    "query": "Conveyance property in tebhurni",
+    "expected_ids": [
+      "1bAI3JkBmH48qN6A6IlE"
+    ],
+    "note": ""
+  },
+  {
+    "class": "pincode",
+    "query": "002160",
+    "expected_ids": [
+      "bbAI3JkBmH48qN6A3nmH"
+    ],
+    "note": ""
+  },
+  {
+    "class": "name_plus_village",
+    "query": "Suvarna Audumbara sagol",
+    "expected_ids": [
+      "hL_9G5oBhJxhkvZ3xG7N"
+    ],
+    "note": ""
+  },
+  {
+    "class": "no_match",
+    "query": "zzqqxxyy nonexistententity12345",
+    "expected_ids": [],
+    "note": "control"
+  }
+]

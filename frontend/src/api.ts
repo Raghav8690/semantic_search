@@ -1,0 +1,50 @@
+export interface Hit {
+  _id: string;
+  _source: Record<string, unknown>;
+  bm25_rank: number | null;
+  knn_rank: number | null;
+  knn_score: number | null;
+  rrf: number | null;
+}
+
+export interface SearchResponse {
+  query: string;
+  mode_requested: string;
+  effective_route: string;
+  degraded: boolean;
+  took_ms: number;
+  timings: Record<string, number>;
+  total_in_window: number;
+  offset: number;
+  size: number;
+  hits: Hit[];
+  facets?: Record<string, { key: string; count: number }[]>;
+}
+
+export interface SearchFilters {
+  property_type?: string[];
+  property_category?: string[];
+  district_name?: string[];
+  taluka?: string[];
+  village?: string[];
+  pincode?: string[];
+  year?: string[];
+  min_market_value?: number;
+  max_market_value?: number;
+}
+
+export async function search(q: string, mode: string, offset: number, filters: SearchFilters): Promise<SearchResponse> {
+  const res = await fetch("/api/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ q, mode, size: 10, offset, facets: true, ...filters }),
+  });
+  if (!res.ok) throw new Error(`Search failed (${res.status})`);
+  return res.json();
+}
+
+export async function health(): Promise<{ elasticsearch: boolean; doc_count: number | null; index: string }> {
+  const res = await fetch("/api/health");
+  if (!res.ok) throw new Error("health failed");
+  return res.json();
+}

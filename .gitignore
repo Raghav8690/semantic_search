@@ -3,3 +3,7 @@
 __pycache__/
 *.pyc
 exports/
+models/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
