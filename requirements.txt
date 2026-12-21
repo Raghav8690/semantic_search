@@ -1,0 +1,2 @@
+elasticsearch==8.19.3
+python-dotenv==1.2.4
