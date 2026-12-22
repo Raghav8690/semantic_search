@@ -29,6 +29,7 @@ MAX_LEN = 512
 class E5Embedder:
     def __init__(self, model_path: Path | None = None, threads: int = 4):
         self.tokenizer = Tokenizer.from_file(str(MODEL_DIR / "tokenizer.json"))
+        self.tokenizer.enable_truncation(max_length=MAX_LEN)
         self.pad_id = self.tokenizer.token_to_id("<pad>") or 1
 
         opts = ort.SessionOptions()
@@ -44,7 +45,7 @@ class E5Embedder:
         if prefix:
             texts = [prefix + t for t in texts]
         encs = self.tokenizer.encode_batch(texts)
-        seqs = [e.ids[:MAX_LEN] for e in encs]
+        seqs = [e.ids for e in encs]
         maxlen = max(len(s) for s in seqs)
         input_ids = np.full((len(seqs), maxlen), self.pad_id, dtype=np.int64)
         attention = np.zeros((len(seqs), maxlen), dtype=np.int64)
@@ -54,7 +55,10 @@ class E5Embedder:
         feeds = {"input_ids": input_ids, "attention_mask": attention}
         # XLM-R based model: no token_type_ids input expected, but send if present.
         if "token_type_ids" in {i.name for i in self.session.get_inputs()}:
-            feeds["token_type_ids"] = np.array([e.type_ids for e in encs], dtype=np.int64)
+            type_ids = np.zeros_like(input_ids)
+            for i, encoded in enumerate(encs):
+                type_ids[i, :len(encoded.type_ids)] = encoded.type_ids
+            feeds["token_type_ids"] = type_ids
 
         hidden = self.session.run(None, feeds)[0]  # (batch, seq, 768)
         mask = attention[:, :, None].astype(np.float32)

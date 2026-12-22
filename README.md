@@ -6,12 +6,12 @@ Adaptive hybrid search over the `rv_transactions` Elasticsearch index:
 
 ## Architecture
 - `export.py` — export source index to `exports/rv_transactions.jsonl` (+ mapping)
-- `pipeline/preprocess.py` — Recipe A `search_text`: cleaned buyer/seller names (from
-  `.latin`), English property description, building, coalesced location; PANs excluded
+- `pipeline/preprocess.py` and `pipeline/search_document.py` clean party names and prepare
+  enriched passages and searchable fields for descriptions, places and property identifiers
 - `pipeline/embedder.py` — ONNX e5 embedder (mean pooling, L2-normalized, length-sorted batches)
-- `pipeline/index_pilot.py` — strided sample → embed → bulk into `rv_transactions_semantic_v1`
+- `pipeline/index_pilot.py` builds a semantic index from a strided sample and accepts a Kaggle vector bundle
 - `backend/` — FastAPI adaptive router (Auto = exact → lexical-first → semantic fallback /
-  parallel hybrid for NL; manual Keyword/Hybrid overrides), RRF fusion, filters on both branches
+  hybrid for property queries), RRF fusion, filters on both branches
 - `frontend/` — Vite + React + TypeScript + Tailwind UI
 - `eval/` — judged-query generation + Recall@10 comparison per mode
 
@@ -22,11 +22,15 @@ Adaptive hybrid search over the `rv_transactions` Elasticsearch index:
 uv venv .venv --python 3.14 --seed
 uv pip install --python .venv/bin/python -r requirements.txt
 
-# 3. Pilot index (10k strided docs; ~30-45 min on 8-core CPU @ ~5 docs/s)
-.venv/bin/python -m pipeline.index_pilot --limit 10000 --stride 20 --recreate
+# 3. Prepare the 10k-record Kaggle input
+.venv/bin/python -m eval.prepare_enriched_pilot
+
+# Run eval/kaggle_enriched.ipynb with the JSONL as a private dataset to generate the bundle.
+# Create a new index using the returned bundle.
+.venv/bin/python -m pipeline.index_pilot --index rv_transactions_semantic_v2 --embeddings eval/vector_enriched_embeddings.npz
 
 # 4. Backend (port 8000)
-.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+SEMANTIC_INDEX=rv_transactions_semantic_v2 .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 # 5. Frontend (port 5173)
 cd frontend && npm install && npm run dev

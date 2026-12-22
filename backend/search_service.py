@@ -20,66 +20,50 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from export import get_client  # noqa: E402
 from pipeline.embedder import E5Embedder  # noqa: E402
+from pipeline.search_document import normalized_identifier, normalized_text  # noqa: E402
+from backend.query_intent import (  # noqa: E402
+    NEGATION, concepts, evidence, explicit_identifier, extract_constraints, property_intent,
+    semantic_query, words,
+)
 
 INDEX = os.getenv("SEMANTIC_INDEX", "rv_transactions_semantic_v1")
-WINDOW = 50          # candidates per branch (guide §5: k enough for fusion, not whole collection)
+WINDOW = 50
 KNN_K = 50
 NUM_CANDIDATES = 150
 RRF_CONSTANT = 60
+AUTO_RRF_CONSTANT = 10
+# Elasticsearch cosine score is (1 + cosine) / 2. Require independent token evidence.
+SEMANTIC_EVIDENCE_SCORE = 0.90
 
-# --- exact identifier detectors (deterministic routing first, guide §3) ---
 OID_RE = re.compile(r"^[0-9a-f]{24}$", re.I)
-PARTIAL_ID_RE = re.compile(r"^[0-9a-f]{8,23}$", re.I)   # fix (a): partial ID prefix lookup
+PARTIAL_ID_RE = re.compile(r"^[0-9a-f]{8,23}$", re.I)
 PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
-SERIAL_RE = re.compile(r"^[A-Za-z0-9]{1,12}/\d{4}$")
-PINCODE_RE = re.compile(r"^\d{6}$")
-DOC_NO_RE = re.compile(r"^\d{3,5}$|^\d{7,8}$")          # fix (a): serial/doc-no without year (6-digit = pincode, excluded)
-STOPWORDS = {"the", "for", "in", "near", "with", "and", "are", "this", "that", "hai", "mein", "mujhe", "kya"}
-
-
-def _token_coverage(q: str, source: dict) -> float:
-    """Fraction of meaningful latin tokens present (or prefix-matching) in the top hit.
-
-    Fix (b) quality gate: gibberish queries ('zzzzqq plot sale asdfgh') match only the
-    generic words, so coverage stays <= 0.5. Non-latin-dominant queries skip the gate
-    (Marathi/Hindi wording legitimately won't substring-match latin fields).
-    """
-    tokens = {t for t in re.findall(r"[a-z]{3,}", q.lower()) if t not in STOPWORDS}
-    if not tokens:
-        return 1.0
-    nonlatin = sum(1 for c in q if ord(c) > 127)
-    if nonlatin > len(q) / 3:
-        return 1.0
-    text = " ".join(str(source.get(k, "")) for k in (
-        "search_text", "property_description", "buyer_name_text", "seller_name_text",
-        "building_name", "village", "taluka", "district_name")).lower()
-    matched = sum(1 for t in tokens if t in text or t[:4] in text)
-    return matched / len(tokens)
-
-
-NL_HINTS = {
-    "in", "near", "for", "sale", "flat", "plot", "bhk", "under", "with", "house", "land",
-    "aahe", "madhe", "mhanje", "ghar", "jaga", "kimmat", "lakh", "crore", "rs",
-    "rahate", "ikri", "flat aahe", "2bhk", "3bhk", "1bhk", "commercial", "shop",
-}
+SERIAL_RE = re.compile(r"^[A-Za-z0-9]{1,12}/[0-9]{4}$")
+BARE_NUMBER = re.compile(r"[0-9]+(?:[./-][0-9]+)*")
+PLACE_FIELDS = ("district_aliases", "taluka_aliases", "village_aliases")
+EXACT_PLACE_FIELDS = (*(f"{field}.exact" for field in PLACE_FIELDS),
+                      "district_name", "taluka", "village")
 
 
 def detect_exact(q: str):
-    """Return (field, value, kind) if the query is a known identifier, else None."""
-    q = q.strip()
-    if OID_RE.match(q):
-        return ("id", q, "document_id")
-    if PARTIAL_ID_RE.match(q) and not PAN_RE.match(q.upper()):
+    """Return the dedicated lookup for a confident identifier or a bare number."""
+    q = normalized_text(q)
+    if OID_RE.fullmatch(q):
+        return ("id", q.lower(), "document_id")
+    if PAN_RE.fullmatch(q.upper()):
+        return ("buyer_pan", q.upper(), "pan_buyer")
+    value = normalized_identifier(q)
+    if SERIAL_RE.fullmatch(value):
+        return ("serials", value, "serial")
+    if BARE_NUMBER.fullmatch(value):
+        return ("survey_numbers", value, "number")
+    if PARTIAL_ID_RE.fullmatch(q):
         return ("id", q.lower(), "partial_id")
-    if PAN_RE.match(q.upper()):
-        return ("buyer_pan", q.upper(), "pan_buyer")  # seller checked via should in query builder
-    if SERIAL_RE.match(q):
-        return ("serials", q, "serial")
-    if PINCODE_RE.match(q):
-        return ("pincode", q, "pincode")
-    if DOC_NO_RE.match(q):
-        return ("doc_no", q, "doc_no_no_year")
     return None
+
+
+def exact_term(field: str, value: str, boost: int = 1) -> dict:
+    return {"term": {field: {"value": value, "boost": boost, "case_insensitive": True}}}
 
 
 class QueryEmbedder:
@@ -92,7 +76,7 @@ class QueryEmbedder:
         self._lock = threading.Lock()
 
     def embed(self, text: str) -> list[float]:
-        key = text.strip().lower()
+        key = text.strip()
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -131,33 +115,52 @@ class SearchService:
             rng["lte"] = filters["max_market_value"]
         if rng:
             clauses.append({"range": {"market_value": rng}})
+        clauses.extend(filters.get("_query_constraints", []))
         return clauses
 
     # -- branches -------------------------------------------------------------
     def _lexical(self, q: str, filters: dict, facets: bool = False) -> dict:
-        body: dict = {
+        matches = concepts(q)
+        text_fields = ["property_description^3", "property_description_native^3",
+                       "search_text", "district_aliases^2", "taluka_aliases^2", "village_aliases^2",
+                       "village.text^2", "taluka.text^2", "district_name.text",
+                       "village", "taluka", "district_name",
+                       "buyer_name_aliases^5", "seller_name_aliases^5",
+                       "buyer_name_text^5", "seller_name_text^5", "building_name^4",
+                       "serials^3", "doc_no^3", "survey_no^2", "pincode^2"]
+        phrase_fields = ["buyer_name_aliases^5", "seller_name_aliases^5", "buyer_name_text^4",
+                         "seller_name_text^4", "building_name^4", "property_description^2",
+                         "property_description_native^2", *PLACE_FIELDS]
+        should = [
+            {"multi_match": {"query": q, "type": "best_fields", "fields": text_fields}},
+            {"multi_match": {"query": q, "type": "phrase", "fields": phrase_fields, "boost": 2}},
+        ]
+        if not property_intent(q, matches):
+            should.append({"multi_match": {
+                "query": q, "fields": ["buyer_name_text^3", "seller_name_text^3",
+                                       "buyer_name_aliases^3", "seller_name_aliases^3", "building_name^2",
+                                       *PLACE_FIELDS],
+                "fuzziness": "AUTO", "operator": "and",
+            }})
+            should.extend(exact_term(field, q, 12) for field in (
+                "buyer_name_aliases.exact", "seller_name_aliases.exact", "buyer_names",
+                "seller_names", "building_name.exact", "building_name.keyword", *EXACT_PLACE_FIELDS,
+            ))
+        for label, aliases in matches.items():
+            should.append({"dis_max": {"queries": [
+                {"multi_match": {"query": alias, "type": "phrase",
+                                 "fields": ["property_description^3", "property_description_native^3",
+                                            "search_text"]}}
+                for alias in dict.fromkeys((label, *aliases))
+            ]}})
+            if label.endswith(" BHK"):
+                should.append({"term": {"bedrooms": {"value": int(label.split()[0]), "boost": 8}}})
+        query = ({"should": should, "minimum_should_match": 1} if q else {})
+        body = {
             "size": WINDOW,
             "track_total_hits": False,
             "_source": self._source_excludes,
-            "query": {
-                "bool": {
-                    "must": [{
-                        "multi_match": {
-                            "query": q,
-                            "fields": [
-                                "buyer_name_text^5", "seller_name_text^5",
-                                "building_name^4", "property_description^3",
-                                "search_text^2", "village^2", "taluka^2",
-                                "buyer_addresses^1", "seller_addresses^1", "district_name^1",
-                                "serials^3", "doc_no^3", "survey_no^2", "pincode^2",
-                            ],
-                            "type": "best_fields",
-                            "fuzziness": "AUTO",
-                        }
-                    }],
-                    **({"filter": self._filter_clause(filters)} if self._filter_clause(filters) else {}),
-                }
-            },
+            "query": {"bool": {**query, "filter": self._filter_clause(filters)}},
         }
         if facets:
             body["aggs"] = {
@@ -177,15 +180,31 @@ class SearchService:
         )
 
     def _exact(self, field: str, value: str, kind: str, filters: dict) -> dict:
-        clauses = self._filter_clause(filters)
         if kind == "pan_buyer":
-            term: dict = {"bool": {"should": [{"term": {"buyer_pan": value}}, {"term": {"seller_pan": value}}],
-                                   "minimum_should_match": 1}}
+            terms = [exact_term("buyer_pan", value), exact_term("seller_pan", value)]
         elif kind == "partial_id":
-            term = {"wildcard": {"id": value + "*"}}
+            terms = [{"prefix": {"id": value}}]
+        elif kind in ("serial", "number"):
+            # A successful lookup should not depend on the user's guess at the number's type.
+            fields = ("survey_numbers", "survey_no", "gat_numbers", "cts_numbers", "hissa_numbers",
+                      "plot_numbers", "final_plot_numbers", "doc_no", "pincode")
+            terms = [exact_term(name, value) for name in fields]
+            if kind == "serial":
+                terms.insert(0, exact_term("serials", value, 10))
+            elif PARTIAL_ID_RE.fullmatch(value):
+                terms.append({"prefix": {"id": {"value": value, "boost": 0.1}}})
         else:
-            term = {"term": {field: value}}
-        query = {"bool": {"must": [term], **({"filter": clauses} if clauses else {})}}
+            terms = [exact_term(field, value)]
+        return self._lookup(terms, filters)
+
+    def _lookup(self, terms: list[dict], filters: dict, location: str | None = None) -> dict:
+        clauses = self._filter_clause(filters)
+        if location:
+            clauses.append({"bool": {"should": [
+                *(exact_term(field, location) for field in EXACT_PLACE_FIELDS),
+                {"multi_match": {"query": location, "type": "phrase", "fields": list(PLACE_FIELDS)}},
+            ], "minimum_should_match": 1}})
+        query = {"bool": {"should": terms, "minimum_should_match": 1, "filter": clauses}}
         return self.client.search(
             index=INDEX,
             body={"size": WINDOW, "track_total_hits": False, "_source": self._source_excludes, "query": query},
@@ -193,19 +212,19 @@ class SearchService:
 
     # -- fusion (guide §5: RRF, never sum uncalibrated scores) ---------------
     @staticmethod
-    def _fuse(lex_hits: list, knn_hits: list) -> list[dict]:
+    def _fuse(lex_hits: list, knn_hits: list, constant: int = RRF_CONSTANT) -> list[dict]:
         merged: dict[str, dict] = {}
         for rank, hit in enumerate(lex_hits, start=1):
             e = merged.setdefault(hit["_id"], {"_id": hit["_id"], "_source": hit.get("_source", {}),
                                                 "bm25_rank": None, "knn_rank": None, "knn_score": None, "rrf": 0.0})
             e["bm25_rank"] = rank
-            e["rrf"] += 1.0 / (RRF_CONSTANT + rank)
+            e["rrf"] += 1.0 / (constant + rank)
         for rank, hit in enumerate(knn_hits, start=1):
             e = merged.setdefault(hit["_id"], {"_id": hit["_id"], "_source": hit.get("_source", {}),
                                                 "bm25_rank": None, "knn_rank": None, "knn_score": None, "rrf": 0.0})
             e["knn_rank"] = rank
             e["knn_score"] = hit.get("_score")
-            e["rrf"] += 1.0 / (RRF_CONSTANT + rank)
+            e["rrf"] += 1.0 / (constant + rank)
         return sorted(merged.values(), key=lambda e: (-e["rrf"], e["_id"]))
 
     # -- main entry -------------------------------------------------------------
@@ -214,15 +233,25 @@ class SearchService:
         filters = filters or {}
         t_start = time.time()
         timings: dict = {}
-        # Fix (b): single-character queries can only return junk -> reject before routing.
-        if len(q.strip()) < 2:
-            return {"query": q, "mode_requested": mode, "effective_route": "quality_gate:too_short",
+        original_q = q
+        q = normalized_text(q)
+        constraints = []
+        if mode == "auto":
+            q, constraints = extract_constraints(q)
+            if constraints:
+                filters = {**filters, "_query_constraints": constraints}
+        matches = concepts(q)
+        is_property = property_intent(q, matches)
+        short_number = bool(BARE_NUMBER.fullmatch(normalized_identifier(q)))
+        if len(q) < 2 and not (constraints or (mode == "auto" and short_number and filters)):
+            return {"query": original_q, "mode_requested": mode, "effective_route": "quality_gate:too_short",
                     "degraded": False, "partial": False, "took_ms": 0, "timings": {},
                     "total_in_window": 0, "offset": offset, "size": size, "hits": []}
         degraded = False
         route = None
         lex_hits, knn_hits, exact_hits = [], [], []
         exact_info = detect_exact(q)
+        typed_id = explicit_identifier(q)
 
         def run_lexical():
             t0 = time.time()
@@ -235,7 +264,7 @@ class SearchService:
             nonlocal degraded
             t0 = time.time()
             try:
-                vec = self.embedder.embed(q)
+                vec = self.embedder.embed(semantic_query(q, matches) if mode == "auto" else q)
                 timings["embed_ms"] = round((time.time() - t0) * 1000)
                 t1 = time.time()
                 r = self._knn(vec, filters)
@@ -256,16 +285,28 @@ class SearchService:
             lex_hits = run_lexical()["hits"]["hits"]
             knn_hits, _ = run_semantic()
         else:  # auto — adaptive hybrid
-            if exact_info:
+            if constraints and not q:
+                route = "auto:structured_filters"
+                r = run_lexical()
+                lex_hits = r["hits"]["hits"]
+                facet_data = r.get("aggregations")
+            elif typed_id:
+                fields, value, location = typed_id
+                route = "exact:structured_identifier"
+                t0 = time.time()
+                exact_hits = self._lookup([exact_term(field, value) for field in fields],
+                                          filters, location)["hits"]["hits"]
+                timings["exact_ms"] = round((time.time() - t0) * 1000)
+            elif exact_info:
                 field, value, kind = exact_info
                 route = f"exact:{kind}"
                 t0 = time.time()
                 exact_hits = self._exact(field, value, kind, filters)["hits"]["hits"]
                 timings["exact_ms"] = round((time.time() - t0) * 1000)
-                if not exact_hits:  # zero hits on an identifier: fall through to lexical, never broaden silently
+                if not exact_hits and kind not in ("serial", "number", "document_id", "pan_buyer"):
                     route = "auto:lexical_fallback_after_exact_miss"
                     lex_hits = run_lexical()["hits"]["hits"]
-            elif any(h in q.lower() for h in NL_HINTS) or re.search(r"[ऀ-ॿ]", q):  # + Devanagari (Marathi/Hindi) NL
+            elif is_property:
                 route = "auto:hybrid_nl"
                 lex_hits = run_lexical()["hits"]["hits"]
                 knn_hits, _ = run_semantic()
@@ -274,7 +315,7 @@ class SearchService:
                 lex_hits = r["hits"]["hits"]
                 facet_data = r.get("aggregations")
                 route = "auto:lexical"
-                if len(lex_hits) < 3:  # weak lexical window -> bounded semantic fallback (guide §3)
+                if not any(evidence(q, hit.get("_source", {}), matches, fuzzy=True)[0] for hit in lex_hits[:5]):
                     extra, ok = run_semantic()
                     if ok and extra:
                         route = "auto:lexical+semantic_fallback"
@@ -284,23 +325,30 @@ class SearchService:
             fused = [{"_id": h["_id"], "_source": h.get("_source", {}), "bm25_rank": None,
                       "knn_rank": None, "knn_score": None, "rrf": None} for h in exact_hits]
         elif knn_hits:
-            fused = self._fuse(lex_hits, knn_hits)
+            fused = self._fuse(lex_hits, knn_hits, AUTO_RRF_CONSTANT if mode == "auto" else RRF_CONSTANT)
         else:
             fused = [{"_id": h["_id"], "_source": h.get("_source", {}), "bm25_rank": i + 1,
                       "knn_rank": None, "knn_score": None, "rrf": None} for i, h in enumerate(lex_hits)]
 
-        # Fix (b): Auto-mode quality gate — if the best hit barely covers the query's
-        # meaningful tokens (and isn't a strong semantic match), return empty honestly
-        # instead of junk hits. Forced keyword/hybrid modes are exempt (explicit user choice).
-        if mode == "auto" and fused and route and not route.startswith("exact"):
-            cov = max(_token_coverage(q, h["_source"]) for h in fused[:5])
-            if cov <= 0.5:
-                route = route + "+quality_gate:empty"
-                fused = []
+        if mode == "auto" and q and fused and not exact_hits:
+            accepted = []
+            negated = bool(NEGATION.intersection(words(q)))
+            for hit in fused:
+                strong, specific, missing = evidence(
+                    q, hit["_source"], matches,
+                    fuzzy=not is_property and hit["bm25_rank"] is not None,
+                )
+                corroborated = (not negated and specific > 0 and missing <= 1
+                                and (hit["knn_score"] or 0) >= SEMANTIC_EVIDENCE_SCORE)
+                if strong or corroborated:
+                    accepted.append(hit)
+            if not accepted:
+                route += "+quality_gate:empty"
+            fused = accepted
 
         page = fused[offset:offset + size]
         result = {
-            "query": q,
+            "query": original_q,
             "mode_requested": mode,
             "effective_route": route,
             "degraded": degraded,

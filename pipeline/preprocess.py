@@ -16,6 +16,12 @@ PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 SEGMENT_RE = re.compile(r"\d+\)\s*")
 NAME_RE = re.compile(r"(?:nava|nav|name)\s*:-\s*(.*?)(?=\s*(?:vaya|vay|age)\s*:-|;|$)", re.I)
 ADDR_RE = re.compile(r"(?:patta|pattaa|address|pata)\s*:-\s*(.*)", re.I | re.S)
+PARTY_LABEL = re.compile(
+    r"(?<!\w)(?:nava|nav|name|नाव|नाम)\s*[:：]\s*-?\s*(.*?)"
+    r"(?=\s*(?:vaya|vay|age|patta|pattaa|address|pata|वय|पत्ता|उम्र|पता)\s*[:：]|[;।]|$)",
+    re.I,
+)
+SENSITIVE_ID = re.compile(r"(?<!\w)[A-Z]{5}[0-9]{4}[A-Z](?!\w)", re.I)
 JUNK_PATTERNS = [
     re.compile(r"\b(?:nam(?:a)?|no|number|number)\s*:\s*(?:0|-)\b", re.I),
     re.compile(r":\s*-\s*[,;]"),
@@ -48,7 +54,7 @@ def clean_person_name(name: str) -> str:
     return strip_junk(name)
 
 
-def parse_persons(latin_text: str):
+def parse_persons(latin_text: str, *, expanded: bool = False):
     """Extract (names, addresses) from a buyer/seller .latin blob."""
     text = clean_ws(latin_text)
     if not text:
@@ -57,9 +63,13 @@ def parse_persons(latin_text: str):
     segments = [s.strip() for s in SEGMENT_RE.split(text) if s.strip()]
     names, addresses = [], []
     for seg in segments:
-        m = NAME_RE.search(seg)
+        m = (PARTY_LABEL if expanded else NAME_RE).search(seg)
         if m:
             name = clean_person_name(m.group(1))
+            if expanded:
+                name = clean_ws(SENSITIVE_ID.sub(" ", name)).strip("- .")
+                if re.search(r"\b(?:address|age|vaya|years|patta)\b", name, re.I):
+                    continue
             if name and len(name) > 1:
                 name = name.title() if name.islower() else name
                 if name.lower() not in {n.lower() for n in names}:
