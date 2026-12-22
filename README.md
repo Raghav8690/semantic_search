@@ -5,6 +5,9 @@ Adaptive hybrid search over the `rv_transactions` Elasticsearch index:
  app-side RRF fusion, exact-ID routing, plus a React UI.
 
 ## Architecture
+
+See the [project map](PROJECT_MAP.md) for the file inventory, indexing flow, and Auto routing decisions.
+
 - `export.py` — export source index to `exports/rv_transactions.jsonl` (+ mapping)
 - `pipeline/preprocess.py` and `pipeline/search_document.py` clean party names and prepare
   enriched passages and searchable fields for descriptions, places and property identifiers
