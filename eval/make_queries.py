@@ -84,7 +84,7 @@ def main() -> None:
     # no-match control
     queries.append({"class": "no_match", "query": "zzqqxxyy nonexistententity12345", "expected_ids": [], "note": "control"})
 
-    out = Path(__file__).parent / "queries.json"
+    out = Path(__file__).parent / "suites" / "queries.json"
     out.write_text(json.dumps(queries, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"wrote {len(queries)} judged queries -> {out}")
     for q in queries:

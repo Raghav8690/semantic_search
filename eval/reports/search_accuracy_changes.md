@@ -22,7 +22,7 @@ The updated Auto stack with enriched vectors found a labeled top-10 result for *
 | Lexical ranking and filters | Exact and phrase boosts help names and buildings. Fuzzy matching is scoped to name, building and place fields. Property retrieval searches native and English descriptions. Explicit market value, registration year, and area constraints apply to both lexical and vector retrieval alongside user filters. | With the prior vectors, filtered property searches rose from 4/7 to 5/7 and nDCG@10 rose from 0.315 to 0.561. The structured numeric constraints were covered by local tests. |
 | Fusion | Auto’s reciprocal rank fusion constant moved from 60 to 10. This gives stronger preference to candidates near the head of either list. | The change shipped with the other ranking updates. Its standalone effect remains unmeasured. |
 
-[Search service](../backend/search_service.py) · [Query intent and acceptance logic](../backend/query_intent.py) · [Regression tests](../tests/test_search_accuracy.py)
+[Search service](../../backend/search_service.py) · [Query intent and acceptance logic](../../backend/query_intent.py) · [Regression tests](../../tests/test_search_accuracy.py)
 
 ## What changed in documents and vectors
 
@@ -31,7 +31,7 @@ The updated Auto stack with enriched vectors found a labeled top-10 result for *
 - The enriched passage adds reliable location and identifier context, keeps party names and the property description, and strips known generic labels. The Kaggle notebook places structured fields before the narrative and packs the text to the same E5 token budget. Multilingual E5 Base remains the encoder.
 - On the updated stack, enriched vectors added one Marathi property hit and one hit for a detail whose first match appeared after character 400. Overall property nDCG@10 increased from **0.480 to 0.499**.
 
-[Document builder](../pipeline/search_document.py) · [Name parser](../pipeline/preprocess.py) · [Index mapping](../pipeline/index_pilot.py) · [Kaggle notebook](kaggle_enriched.ipynb)
+[Document builder](../../pipeline/search_document.py) · [Name parser](../../pipeline/preprocess.py) · [Index mapping](../../pipeline/index_pilot.py) · [Kaggle notebook](../notebooks/kaggle_enriched.ipynb)
 
 ## Keep this context for the next evaluation
 

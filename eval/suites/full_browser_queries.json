@@ -1,0 +1,492 @@
+[
+  {
+    "n": 1,
+    "class": "Exact identifier",
+    "query": "68fca45730c3f71221a377c1",
+    "filters": {},
+    "check": "Exact identifier ranks first"
+  },
+  {
+    "n": 2,
+    "class": "Exact identifier",
+    "query": "68e119839427def62305d32d",
+    "filters": {},
+    "check": "Exact identifier ranks first"
+  },
+  {
+    "n": 3,
+    "class": "Exact identifier",
+    "query": "68fcae8ab657de123d06b9fd",
+    "filters": {},
+    "check": "Exact identifier ranks first"
+  },
+  {
+    "n": 4,
+    "class": "Exact identifier",
+    "query": "4230/2025",
+    "filters": {},
+    "check": "Exact identifier ranks first"
+  },
+  {
+    "n": 5,
+    "class": "Exact identifier",
+    "query": "26313/2025",
+    "filters": {},
+    "check": "Exact identifier ranks first"
+  },
+  {
+    "n": 6,
+    "class": "Exact identifier",
+    "query": "3301/2025",
+    "filters": {},
+    "check": "Exact identifier ranks first"
+  },
+  {
+    "n": 7,
+    "class": "Person name",
+    "query": "Sulochana Sitarama Mamdare .",
+    "filters": {},
+    "check": "Person name appears in the returned parties"
+  },
+  {
+    "n": 8,
+    "class": "Person name",
+    "query": "Pamkaja Govimdarava Kadama",
+    "filters": {},
+    "check": "Person name appears in the returned parties"
+  },
+  {
+    "n": 9,
+    "class": "Person name",
+    "query": "Vasamta Ramachamdra Chavhana",
+    "filters": {},
+    "check": "Person name appears in the returned parties"
+  },
+  {
+    "n": 10,
+    "class": "Person name",
+    "query": "LaॉRensa Josepha Lobo",
+    "filters": {},
+    "check": "Person name appears in the returned parties"
+  },
+  {
+    "n": 11,
+    "class": "Building",
+    "query": "BLOCK NO 1",
+    "filters": {},
+    "check": "Building matches the entered name"
+  },
+  {
+    "n": 12,
+    "class": "Building",
+    "query": "The Villa",
+    "filters": {},
+    "check": "Building matches the entered name"
+  },
+  {
+    "n": 13,
+    "class": "Place",
+    "query": "Jalgaon",
+    "filters": {},
+    "check": "Returned record refers to Jalgaon"
+  },
+  {
+    "n": 14,
+    "class": "Native-script place",
+    "query": "पुणे",
+    "filters": {},
+    "check": "Returned record refers to Pune"
+  },
+  {
+    "n": 15,
+    "class": "Survey number",
+    "query": "GAT_402",
+    "filters": {},
+    "check": "At least one record has the same exact survey identifier"
+  },
+  {
+    "n": 16,
+    "class": "Survey number",
+    "query": "151",
+    "filters": {},
+    "check": "At least one record has the same exact survey identifier"
+  },
+  {
+    "n": 17,
+    "class": "Survey number",
+    "query": "GAT_420",
+    "filters": {},
+    "check": "At least one record has the same exact survey identifier"
+  },
+  {
+    "n": 18,
+    "class": "Survey number",
+    "query": "71",
+    "filters": {},
+    "check": "At least one record has the same exact survey identifier"
+  },
+  {
+    "n": 19,
+    "class": "Survey number",
+    "query": "412",
+    "filters": {},
+    "check": "At least one record has the same exact survey identifier"
+  },
+  {
+    "n": 20,
+    "class": "Typed survey",
+    "query": "Gat 728 in Yawal",
+    "filters": {},
+    "check": "Gat 728 with a Yawal location"
+  },
+  {
+    "n": 21,
+    "class": "Typed survey",
+    "query": "Survey 194 in Hivare",
+    "filters": {},
+    "check": "Survey 194 with a Hivare location"
+  },
+  {
+    "n": 22,
+    "class": "Pincode",
+    "query": "425001",
+    "filters": {},
+    "check": "At least one matching pincode"
+  },
+  {
+    "n": 23,
+    "class": "Property English",
+    "query": "apartment with a space to park a car",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 24,
+    "class": "Property Marathi",
+    "query": "गाडी लावण्याची जागा असलेला फ्लॅट",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 25,
+    "class": "Property Hindi",
+    "query": "गाड़ी खड़ी करने की जगह वाला फ्लैट",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 26,
+    "class": "Property with filters",
+    "query": "apartment with a space to park a car in Pune",
+    "filters": {
+      "district_name": [
+        "Pune"
+      ]
+    },
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 27,
+    "class": "Property English",
+    "query": "flat with a private outdoor space or terrace",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 28,
+    "class": "Property Marathi",
+    "query": "बाल्कनी किंवा गच्ची असलेला फ्लॅट",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 29,
+    "class": "Property Hindi",
+    "query": "बालकनी या छत वाला फ्लैट",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 30,
+    "class": "Property with filters",
+    "query": "flat with a private outdoor space or terrace in Pune",
+    "filters": {
+      "district_name": [
+        "Pune"
+      ]
+    },
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 31,
+    "class": "Property English",
+    "query": "flat with two bedrooms",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 32,
+    "class": "Property Marathi",
+    "query": "दोन बेडरूमचा फ्लॅट",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 33,
+    "class": "Property Hindi",
+    "query": "दो बेडरूम का फ्लैट",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 34,
+    "class": "Property with filters",
+    "query": "flat with two bedrooms in Nagpur",
+    "filters": {
+      "district_name": [
+        "Nagpur"
+      ]
+    },
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 35,
+    "class": "Property English",
+    "query": "agricultural land with a water source for crops",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 36,
+    "class": "Property Marathi",
+    "query": "सिंचनाची सोय असलेली शेती",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 37,
+    "class": "Property Hindi",
+    "query": "सिंचाई की सुविधा वाली कृषि भूमि",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 38,
+    "class": "Property with filters",
+    "query": "agricultural land with a water source for crops in Jalgaon",
+    "filters": {
+      "district_name": [
+        "Jalgaon"
+      ]
+    },
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 39,
+    "class": "Property English",
+    "query": "farmland near a road",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 40,
+    "class": "Property Marathi",
+    "query": "रस्त्याजवळ असलेली शेतजमीन",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 41,
+    "class": "Property Hindi",
+    "query": "सड़क के पास की खेती की जमीन",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 42,
+    "class": "Property with filters",
+    "query": "farmland near a road in Ahilyanagar",
+    "filters": {
+      "district_name": [
+        "Ahilyanagar"
+      ]
+    },
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 43,
+    "class": "Property English",
+    "query": "row house with a balcony or terrace",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 44,
+    "class": "Property Marathi",
+    "query": "गच्ची किंवा बाल्कनी असलेले घर",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 45,
+    "class": "Property Hindi",
+    "query": "बालकनी या छत वाला घर",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 46,
+    "class": "Property with filters",
+    "query": "row house with a balcony or terrace in Pune",
+    "filters": {
+      "district_name": [
+        "Pune"
+      ]
+    },
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 47,
+    "class": "Property English",
+    "query": "plot of land with access to a road",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 48,
+    "class": "Property Marathi",
+    "query": "रस्त्याची सोय असलेला भूखंड",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 49,
+    "class": "Property Hindi",
+    "query": "सड़क की सुविधा वाला जमीन का प्लॉट",
+    "filters": {},
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 50,
+    "class": "Property with filters",
+    "query": "plot of land with access to a road in Pune",
+    "filters": {
+      "district_name": [
+        "Pune"
+      ]
+    },
+    "check": "Review property category, requested feature and any location"
+  },
+  {
+    "n": 51,
+    "class": "Property detail",
+    "query": "property with a borewell",
+    "filters": {},
+    "check": "Review the description for the requested feature"
+  },
+  {
+    "n": 52,
+    "class": "Property detail",
+    "query": "property with a water tank",
+    "filters": {},
+    "check": "Review the description for the requested feature"
+  },
+  {
+    "n": 53,
+    "class": "Property detail",
+    "query": "property with parking",
+    "filters": {},
+    "check": "Review the description for the requested feature"
+  },
+  {
+    "n": 54,
+    "class": "Property detail",
+    "query": "property with balcony or terrace",
+    "filters": {},
+    "check": "Review the description for the requested feature"
+  },
+  {
+    "n": 55,
+    "class": "Property detail",
+    "query": "property with elevator access",
+    "filters": {},
+    "check": "Review the description for the requested feature"
+  },
+  {
+    "n": 56,
+    "class": "Property detail",
+    "query": "property with space for storage in a warehouse",
+    "filters": {},
+    "check": "Review the description for the requested feature"
+  },
+  {
+    "n": 57,
+    "class": "Property detail",
+    "query": "property with an approach road",
+    "filters": {},
+    "check": "Review the description for the requested feature"
+  },
+  {
+    "n": 58,
+    "class": "Market value",
+    "query": "flat market value under 50 lakh",
+    "filters": {},
+    "check": "Returned values are below ₹50 lakh"
+  },
+  {
+    "n": 59,
+    "class": "Registration year",
+    "query": "flat registered in 2022",
+    "filters": {},
+    "check": "Returned records satisfy registration year 2022"
+  },
+  {
+    "n": 60,
+    "class": "Area",
+    "query": "flat total area over 500 sq ft",
+    "filters": {},
+    "check": "Returned area exceeds 500 square feet"
+  },
+  {
+    "n": 61,
+    "class": "No match",
+    "query": "zzqqxxyy nonexistententity12345",
+    "filters": {},
+    "check": "Empty results"
+  },
+  {
+    "n": 62,
+    "class": "No match",
+    "query": "zzzzqq plot sale asdfgh",
+    "filters": {},
+    "check": "Empty results"
+  },
+  {
+    "n": 63,
+    "class": "No match",
+    "query": "quuxzbrg nentexx",
+    "filters": {},
+    "check": "Empty results"
+  },
+  {
+    "n": 64,
+    "class": "No match",
+    "query": "xqvbnzz house near qzxww",
+    "filters": {},
+    "check": "Empty results"
+  },
+  {
+    "n": 65,
+    "class": "No match",
+    "query": "999999999999999999999999",
+    "filters": {},
+    "check": "Empty results"
+  },
+  {
+    "n": 66,
+    "class": "No match",
+    "query": "एक्सक्यूझेड काल्पनिकठिकाण",
+    "filters": {},
+    "check": "Empty results"
+  }
+]

@@ -25,7 +25,7 @@ def rank_of(ids, expected):
 
 
 def main() -> None:
-    queries = json.loads((Path(__file__).parent / "queries.json").read_text(encoding="utf-8"))
+    queries = json.loads((Path(__file__).parent / "suites" / "queries.json").read_text(encoding="utf-8"))
     svc = SearchService()
     modes = ["keyword", "hybrid", "auto"]
     agg = defaultdict(lambda: defaultdict(list))  # mode -> class -> recalls

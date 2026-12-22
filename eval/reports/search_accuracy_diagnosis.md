@@ -93,4 +93,4 @@ The two alternative models have not been benchmarked on these records. The exist
 2. Test the gate and exact routing on the same vectors first. Track false empties, false positives on nonsense, exact-match rank, top-10 hits, nDCG@10 and p95 by query class. Preserve the existing 16/16 exact ID and serial results.
 3. Test the field and parser fixes separately from query expansion. Add ambiguous numeric examples, native-script places, mixed-script names, units, and cases with several survey numbers. Compare a new model only after establishing the improved baseline.
 
-Local references include [the benchmark](cleaned_combined_report.md), [search routing](../backend/search_service.py), [the pilot mapping](../pipeline/index_pilot.py), [source preprocessing](../pipeline/preprocess.py) and [cleaned combined text](prepare_vector_pilot.py).
+Local references include [the benchmark](cleaned_combined_report.md), [search routing](../../backend/search_service.py), [the pilot mapping](../../pipeline/index_pilot.py), [source preprocessing](../../pipeline/preprocess.py) and [cleaned combined text](../prepare_vector_pilot.py).
