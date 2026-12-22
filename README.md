@@ -13,7 +13,8 @@ Adaptive hybrid search over the `rv_transactions` Elasticsearch index:
 - `backend/` — FastAPI adaptive router (Auto = exact → lexical-first → semantic fallback /
   hybrid for property queries), RRF fusion, filters on both branches
 - `frontend/` — Vite + React + TypeScript + Tailwind UI
-- `eval/` — judged-query generation + Recall@10 comparison per mode
+- `eval/` holds the evaluation commands, with `suites/` for queries, `notebooks/` for Kaggle, and `reports/` for reviews.
+  Save local embedding bundles under `eval/artifacts/embeddings/` and run logs under `eval/artifacts/runs/`.
 
 ## Run
 ```bash
@@ -25,9 +26,9 @@ uv pip install --python .venv/bin/python -r requirements.txt
 # 3. Prepare the 10k-record Kaggle input
 .venv/bin/python -m eval.prepare_enriched_pilot
 
-# Run eval/kaggle_enriched.ipynb with the JSONL as a private dataset to generate the bundle.
+# Run eval/notebooks/kaggle_enriched.ipynb with the JSONL as a private dataset to generate the bundle.
 # Create a new index using the returned bundle.
-.venv/bin/python -m pipeline.index_pilot --index rv_transactions_semantic_v2 --embeddings eval/vector_enriched_embeddings.npz
+.venv/bin/python -m pipeline.index_pilot --index rv_transactions_semantic_v2 --embeddings eval/artifacts/embeddings/vector_enriched_embeddings.npz
 
 # 4. Backend (port 8000)
 SEMANTIC_INDEX=rv_transactions_semantic_v2 .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
@@ -39,6 +40,10 @@ cd frontend && npm install && npm run dev
 .venv/bin/python -m eval.make_queries   # build judged set from pilot docs
 .venv/bin/python -m eval.evaluate       # keyword vs hybrid vs auto Recall@10
 ```
+
+## Live testing
+
+Open **Live test** in the search UI to run the 66-query browser suite. It uses Auto mode, types the queries at a readable pace, and displays the results with the standard transaction cards. The runner enables Start only when the backend reports the approved 200,034-record test index. Its downloadable log records returned IDs and timings for relevance review.
 
 ## Notes
 - Benchmark (i5-8350U, 8 threads): int8 ONNX ≈ 3.9–5.8 docs/s, fp32 faster nowhere;

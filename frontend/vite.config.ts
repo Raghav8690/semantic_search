@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
+    fs: { allow: [".", "../eval/suites"] },
     proxy: { "/api": "http://127.0.0.1:8000" },
   },
 });

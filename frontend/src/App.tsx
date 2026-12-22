@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowRight, Building2, Calendar, ChevronLeft, ChevronRight, IndianRupee,
   MapPin, Search, Sparkles, User, X, Zap,
 } from "lucide-react";
 import { health, search, type Hit, type SearchFilters, type SearchResponse } from "./api";
+import LiveSearchTest from "./LiveSearchTest";
 
 const MODES = [
   { id: "auto", label: "Auto" },
@@ -32,9 +33,15 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SearchResponse | null>(null);
+  const [facetOptions, setFacetOptions] = useState<SearchResponse["facets"]>();
+  const searchInFlight = useRef(false);
   const [selected, setSelected] = useState<Hit | null>(null);
   const [docCount, setDocCount] = useState<number | null>(null);
   const [esOk, setEsOk] = useState<boolean | null>(null);
+  const [index, setIndex] = useState<string | null>(null);
+  const [view, setView] = useState<"search" | "live-test">(
+    () => new URLSearchParams(window.location.search).get("view") === "live-test" ? "live-test" : "search",
+  );
 
   const [fType, setFType] = useState("");
   const [fCategory, setFCategory] = useState("");
@@ -45,7 +52,7 @@ export default function App() {
 
   useEffect(() => {
     health()
-      .then((h) => { setEsOk(h.elasticsearch); setDocCount(h.doc_count); })
+      .then((h) => { setEsOk(h.elasticsearch); setDocCount(h.doc_count); setIndex(h.index); })
       .catch(() => setEsOk(false));
   }, []);
 
@@ -58,20 +65,22 @@ export default function App() {
     ...(fMax ? { max_market_value: Number(fMax) } : {}),
   });
 
-  async function run(query: string, offset = 0) {
+  async function run(query: string, offset = 0, includeFacets = false) {
     const text = query.trim();
-    if (!text || loading) return;
+    if (!text || searchInFlight.current) return;
+    searchInFlight.current = true;
     setLoading(true); setError(null); setSelected(null);
     try {
-      setResult(await search(text, mode, offset, filters()));
-    } catch {
-      setError("Search failed. Is the backend running on port 8000?");
+      const response = await search(text, mode, offset, filters(), { facets: includeFacets });
+      setResult(response);
+      if (includeFacets) setFacetOptions(response.facets);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Search failed");
     } finally {
+      searchInFlight.current = false;
       setLoading(false);
     }
   }
-
-  const facets = result?.facets;
 
   return (
     <div className="min-h-screen">
@@ -92,6 +101,20 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6">
+        <nav aria-label="Search views" className="mb-4 flex gap-2">
+          {(["search", "live-test"] as const).map((option) => (
+            <button key={option} type="button" aria-pressed={view === option}
+              onClick={() => { setSelected(null); setView(option); }}
+              className={`rounded-lg px-4 py-2 text-sm font-medium ${view === option
+                ? "bg-indigo-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"}`}>
+              {option === "search" ? "Search" : "Live test"}
+            </button>
+          ))}
+        </nav>
+        {view === "live-test" ? (
+          <LiveSearchTest index={esOk ? index : null} docCount={docCount}
+            renderHit={(hit, rank) => <HitCard key={hit._id} hit={hit} rank={rank} onOpen={() => setSelected(hit)} />} />
+        ) : <>
         {/* Search bar */}
         <form
           onSubmit={(e) => { e.preventDefault(); run(q); }}
@@ -137,8 +160,8 @@ export default function App() {
           {/* Filters */}
           <aside className="h-fit rounded-2xl bg-white p-4 shadow-sm">
             <h2 className="mb-3 text-sm font-semibold text-slate-800">Filters</h2>
-            <FilterSelect label="Property type" value={fType} onChange={setFType} options={facets?.property_type?.map((f) => f.key) ?? PROPERTY_TYPES} />
-            <FilterSelect label="Category" value={fCategory} onChange={setFCategory} options={facets?.property_category?.map((f) => f.key) ?? CATEGORIES} />
+            <FilterSelect label="Property type" value={fType} onChange={setFType} options={[...new Set([...PROPERTY_TYPES, ...(facetOptions?.property_type?.map((f) => f.key) ?? [])])]} />
+            <FilterSelect label="Category" value={fCategory} onChange={setFCategory} options={[...new Set([...CATEGORIES, ...(facetOptions?.property_category?.map((f) => f.key) ?? [])])]} />
             <FilterText label="District" value={fDistrict} onChange={setFDistrict} placeholder="e.g. Jalgaon" />
             <FilterText label="Pincode" value={fPincode} onChange={setFPincode} placeholder="e.g. 425001" />
             <div className="mb-3 grid grid-cols-2 gap-2">
@@ -149,6 +172,12 @@ export default function App() {
               className="w-full rounded-lg bg-slate-900 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
               Apply filters
             </button>
+            {mode === "keyword" && (
+              <button type="button" onClick={() => run(q, 0, true)} disabled={!q.trim() || loading}
+                className="mt-2 w-full rounded-lg border border-slate-200 py-2 text-sm text-slate-700 disabled:opacity-40">
+                Discover filter values
+              </button>
+            )}
             <p className="mt-3 text-xs leading-relaxed text-slate-500">
               Filters apply to every retrieval branch and are never relaxed to fill a page.
             </p>
@@ -226,6 +255,7 @@ export default function App() {
             )}
           </section>
         </div>
+        </>}
       </main>
 
       {selected && <DetailDrawer hit={selected} onClose={() => setSelected(null)} />}

@@ -33,12 +33,20 @@ export interface SearchFilters {
   max_market_value?: number;
 }
 
-export async function search(q: string, mode: string, offset: number, filters: SearchFilters): Promise<SearchResponse> {
+export async function search(
+  q: string,
+  mode: string,
+  offset: number,
+  filters: SearchFilters,
+  options: { signal?: AbortSignal; facets?: boolean } = {},
+): Promise<SearchResponse> {
   const res = await fetch("/api/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ q, mode, size: 10, offset, facets: true, ...filters }),
+    signal: options.signal,
+    body: JSON.stringify({ q, mode, size: 10, offset, facets: options.facets ?? false, ...filters }),
   });
+  if (res.status === 503) throw new Error("Search temporarily unavailable. Try again shortly.");
   if (!res.ok) throw new Error(`Search failed (${res.status})`);
   return res.json();
 }
