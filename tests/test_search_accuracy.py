@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import numpy as np
 
 from backend.query_intent import concepts, evidence, explicit_identifier, extract_constraints
-from backend.search_service import SearchService, detect_exact
+from backend.search_service import SearchService, SearchUnavailable, detect_exact
 from pipeline.index_pilot import INDEX_BODY, load_embedding_bundle
 from pipeline.search_document import build_search_document, embedding_row
 
@@ -87,6 +87,33 @@ class SearchAccuracyTests(unittest.TestCase):
         self.assertEqual(extract_constraints("flat under 50 lakh")[1], [])
         self.assertEqual(extract_constraints("market value under 50 thousand")[1], [])
         self.assertEqual(extract_constraints("flat carpet area over 500 sq ft")[1], [])
+
+    def test_hybrid_does_not_compute_unused_aggregations(self):
+        self.responses([], [])
+        self.service.search("flat with parking", facets=True)
+        lexical, vector = [call.kwargs["body"] for call in self.service.client.search.call_args_list]
+        self.assertNotIn("aggs", lexical)
+        self.assertNotIn("aggs", vector)
+        self.assertTrue(all(body["track_total_hits"] is False for body in (lexical, vector)))
+
+    def test_keyword_can_request_facets(self):
+        self.responses([])
+        self.service.search("Pune", mode="keyword", facets=True)
+        self.assertIn("aggs", self.service.client.search.call_args.kwargs["body"])
+
+    def test_partial_lexical_response_fails_and_skips_vector_search(self):
+        self.service.client.search.return_value = {"timed_out": True, "hits": {"hits": []}}
+        with self.assertRaises(SearchUnavailable):
+            self.service.search("flat with parking")
+        self.service.client.search.assert_called_once()
+        self.assertEqual(self.service.client.search.call_args.kwargs["body"]["timeout"], "3s")
+        self.service.embedder.embed.assert_not_called()
+
+    def test_health_uses_one_count_and_no_ping(self):
+        self.service.client.count.return_value = {"count": 200_034}
+        self.assertEqual(self.service.health()["doc_count"], 200_034)
+        self.service.client.count.assert_called_once()
+        self.service.client.ping.assert_not_called()
 
 
 class PassageTests(unittest.TestCase):

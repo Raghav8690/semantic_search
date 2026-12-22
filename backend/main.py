@@ -7,11 +7,13 @@ from pathlib import Path
 
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from elastic_transport import ConnectionError, ConnectionTimeout
 from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from backend.search_service import SearchService  # noqa: E402
+from backend.search_service import SearchService, SearchUnavailable  # noqa: E402
 
 app = FastAPI(title="rv_transactions semantic search")
 app.add_middleware(
@@ -22,6 +24,13 @@ app.add_middleware(
 )
 
 service = SearchService()
+
+
+@app.exception_handler(SearchUnavailable)
+@app.exception_handler(ConnectionTimeout)
+@app.exception_handler(ConnectionError)
+async def search_unavailable(request, exc):
+    return JSONResponse(status_code=503, content={"detail": "Search temporarily unavailable"})
 
 
 class SearchRequest(BaseModel):

@@ -13,6 +13,7 @@ import time
 from collections import OrderedDict
 
 from elasticsearch import Elasticsearch
+from elasticsearch import NotFoundError
 
 import sys
 from pathlib import Path
@@ -32,6 +33,7 @@ KNN_K = 50
 NUM_CANDIDATES = 150
 RRF_CONSTANT = 60
 AUTO_RRF_CONSTANT = 10
+SEARCH_TIMEOUT = "3s"
 # Elasticsearch cosine score is (1 + cosine) / 2. Require independent token evidence.
 SEMANTIC_EVIDENCE_SCORE = 0.90
 
@@ -66,6 +68,10 @@ def exact_term(field: str, value: str, boost: int = 1) -> dict:
     return {"term": {field: {"value": value, "boost": boost, "case_insensitive": True}}}
 
 
+class SearchUnavailable(RuntimeError):
+    """Elasticsearch could not return a complete result within the search budget."""
+
+
 class QueryEmbedder:
     """Lazy singleton e5 query embedder with a bounded LRU cache (guide §8)."""
 
@@ -96,7 +102,7 @@ class QueryEmbedder:
 
 class SearchService:
     def __init__(self):
-        self.client: Elasticsearch = get_client()
+        self.client: Elasticsearch = get_client().options(request_timeout=5, max_retries=0)
         self.embedder = QueryEmbedder()
         self._source_excludes = {"excludes": ["combined_vector"]}
 
@@ -119,6 +125,16 @@ class SearchService:
         return clauses
 
     # -- branches -------------------------------------------------------------
+    def _search_index(self, body: dict) -> dict:
+        response = self.client.search(
+            index=INDEX,
+            body={**body, "timeout": SEARCH_TIMEOUT},
+            allow_partial_search_results=False,
+        )
+        if response.get("timed_out") or response.get("_shards", {}).get("failed"):
+            raise SearchUnavailable("Elasticsearch timed out or returned incomplete results")
+        return response
+
     def _lexical(self, q: str, filters: dict, facets: bool = False) -> dict:
         matches = concepts(q)
         text_fields = ["property_description^3", "property_description_native^3",
@@ -167,17 +183,16 @@ class SearchService:
                 f: {"terms": {"field": f, "size": 10}}
                 for f in ("property_type", "property_category", "district_name")
             }
-        return self.client.search(index=INDEX, body=body)
+        return self._search_index(body)
 
     def _knn(self, qvec: list[float], filters: dict) -> dict:
         knn = {"field": "combined_vector", "query_vector": qvec, "k": KNN_K, "num_candidates": NUM_CANDIDATES}
         clauses = self._filter_clause(filters)
         if clauses:
             knn["filter"] = {"bool": {"filter": clauses}}
-        return self.client.search(
-            index=INDEX,
-            body={"size": WINDOW, "track_total_hits": False, "_source": self._source_excludes, "knn": knn},
-        )
+        return self._search_index({
+            "size": WINDOW, "track_total_hits": False, "_source": self._source_excludes, "knn": knn,
+        })
 
     def _exact(self, field: str, value: str, kind: str, filters: dict) -> dict:
         if kind == "pan_buyer":
@@ -205,10 +220,9 @@ class SearchService:
                 {"multi_match": {"query": location, "type": "phrase", "fields": list(PLACE_FIELDS)}},
             ], "minimum_should_match": 1}})
         query = {"bool": {"should": terms, "minimum_should_match": 1, "filter": clauses}}
-        return self.client.search(
-            index=INDEX,
-            body={"size": WINDOW, "track_total_hits": False, "_source": self._source_excludes, "query": query},
-        )
+        return self._search_index({
+            "size": WINDOW, "track_total_hits": False, "_source": self._source_excludes, "query": query,
+        })
 
     # -- fusion (guide §5: RRF, never sum uncalibrated scores) ---------------
     @staticmethod
@@ -253,9 +267,9 @@ class SearchService:
         exact_info = detect_exact(q)
         typed_id = explicit_identifier(q)
 
-        def run_lexical():
+        def run_lexical(*, include_facets: bool = False):
             t0 = time.time()
-            r = self._lexical(q, filters, facets=facets)
+            r = self._lexical(q, filters, facets=include_facets)
             timings["bm25_ms"] = round((time.time() - t0) * 1000)
             return r
 
@@ -277,7 +291,7 @@ class SearchService:
         facet_data = None
         if mode == "keyword":
             route = "keyword"
-            r = run_lexical()
+            r = run_lexical(include_facets=facets)
             lex_hits = r["hits"]["hits"]
             facet_data = r.get("aggregations")
         elif mode == "hybrid":
@@ -287,7 +301,7 @@ class SearchService:
         else:  # auto — adaptive hybrid
             if constraints and not q:
                 route = "auto:structured_filters"
-                r = run_lexical()
+                r = run_lexical(include_facets=facets)
                 lex_hits = r["hits"]["hits"]
                 facet_data = r.get("aggregations")
             elif typed_id:
@@ -311,7 +325,7 @@ class SearchService:
                 lex_hits = run_lexical()["hits"]["hits"]
                 knn_hits, _ = run_semantic()
             else:
-                r = run_lexical()
+                r = run_lexical(include_facets=facets)
                 lex_hits = r["hits"]["hits"]
                 facet_data = r.get("aggregations")
                 route = "auto:lexical"
@@ -368,15 +382,14 @@ class SearchService:
         return result
 
     def health(self) -> dict:
-        try:
-            ok = bool(self.client.ping())
-        except Exception:
-            ok = False
+        ok = False
         count = None
-        if ok:
-            try:
-                count = self.client.count(index=INDEX)["count"]
-            except Exception:
-                count = None
+        try:
+            count = self.client.count(index=INDEX)["count"]
+            ok = True
+        except NotFoundError:
+            ok = True
+        except Exception:
+            pass
         return {"elasticsearch": ok, "index": INDEX, "doc_count": count,
                 "embedder_loaded": self.embedder.loaded, "model": "intfloat/multilingual-e5-base (onnx int8, cpu)"}
