@@ -20,8 +20,15 @@ See the [project map](PROJECT_MAP.md) for the file inventory, indexing flow, and
   Save local embedding bundles under `eval/artifacts/embeddings/` and run logs under `eval/artifacts/runs/`.
 
 ## Run
+
+Run `make setup` and then `make dev` to start the UI and backend against the full-data benchmark index,
+`rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20`. Override it with `make dev SEMANTIC_INDEX=<search-index>`.
+The Vite proxy follows `BACKEND_PORT`. Use `make health` to see the running backend's actual index and document count.
+Set `ELASTICSEARCH_INDEX` in `.env` for source exports and pass `INDEX=<destination>` explicitly to `make index`.
+See `make help` for the preparation, export, and evaluation commands.
+
 ```bash
-# 1. config: set ELASTICSEARCH_HOST (and INDEX) in .env
+# 1. config: set ELASTICSEARCH_HOST in .env
 # 2. Python env
 uv venv .venv --python 3.14 --seed
 uv pip install --python .venv/bin/python -r requirements.txt
@@ -33,8 +40,8 @@ uv pip install --python .venv/bin/python -r requirements.txt
 # Create a new index using the returned bundle.
 .venv/bin/python -m pipeline.index_pilot --index rv_transactions_semantic_v2 --embeddings eval/artifacts/embeddings/vector_enriched_embeddings.npz
 
-# 4. Backend (port 8000)
-SEMANTIC_INDEX=rv_transactions_semantic_v2 .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+# 4. Backend (port 8000, defaults to the full-data benchmark index)
+.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 # 5. Frontend (port 5173)
 cd frontend && npm install && npm run dev
@@ -52,6 +59,5 @@ Open **Live test** in the search UI to run the 66-query browser suite. It uses A
 - Benchmark (i5-8350U, 8 threads): int8 ONNX ≈ 3.9–5.8 docs/s, fp32 faster nowhere;
   int8-vs-fp32 embedding cosine ≈ 0.96. Full 200k would take ~10–14 hrs on this CPU —
   run the 10k pilot evaluation first, then decide (GPU/server/quantization).
-- Original index is never modified; the new index is alias-ready
-  (`rv_transactions_semantic_v1`) for rollback-safe cutover later.
+- The indexing workflow writes to the explicitly named destination index.
 - Vectors are excluded from search responses (`_source` excludes `combined_vector`).

@@ -21,6 +21,7 @@ semantic_search/
 ├── exports/                 Local source data, Kaggle inputs and run scratch files
 ├── models/                  Local E5 tokenizer and model weights
 ├── export.py                Elasticsearch client and source export CLI
+├── Makefile                 Setup, startup, indexing and evaluation commands
 ├── requirements.txt         Python dependencies
 ├── README.md                Setup and usage
 └── elasticsearch-search-guide.md
@@ -31,6 +32,7 @@ semantic_search/
 | File | What it does |
 |---|---|
 | [README.md](README.md) | Setup, indexing, local startup, evaluation commands and live test instructions. |
+| [Makefile](Makefile) | Starts the UI and backend on matching ports, selects the full-data benchmark index by default, and provides export, preparation, indexing and evaluation commands. |
 | [PROJECT_MAP.md](PROJECT_MAP.md) | This directory map and data flow reference. |
 | [export.py](export.py) | Reads connection settings and builds the Elasticsearch client shared by export, indexing and search. The export CLI writes source records and a mapping snapshot. |
 | [requirements.txt](requirements.txt) | Pins Python packages for Elasticsearch, FastAPI, ONNX Runtime and tokenization. |
@@ -60,7 +62,7 @@ semantic_search/
 | [frontend/package.json](frontend/package.json) | JavaScript dependencies and Vite development, build and preview commands. |
 | [frontend/package-lock.json](frontend/package-lock.json) | Locks the installed JavaScript dependency versions. |
 | [frontend/tsconfig.json](frontend/tsconfig.json) | TypeScript and JSX settings, including JSON imports for the live test suite. |
-| [frontend/vite.config.ts](frontend/vite.config.ts) | Configures React and Tailwind and proxies local `/api` calls to FastAPI on port 8000. Allows the frontend to import the evaluation suite. |
+| [frontend/vite.config.ts](frontend/vite.config.ts) | Configures React and Tailwind, proxies local `/api` calls to the backend selected by Make, and allows the frontend to import the evaluation suite. |
 | [frontend/src/main.tsx](frontend/src/main.tsx) | Mounts `App` into the browser and loads the stylesheet. |
 | [frontend/src/index.css](frontend/src/index.css) | Loads Tailwind and sets the app’s base styling. |
 | [frontend/src/App.tsx](frontend/src/App.tsx) | Holds normal search, filters, search modes, result pages, transaction cards and the detail drawer. Switches between Search and Live test views. |

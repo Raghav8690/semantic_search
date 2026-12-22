@@ -27,7 +27,7 @@ from backend.query_intent import (  # noqa: E402
     semantic_query, words,
 )
 
-INDEX = os.getenv("SEMANTIC_INDEX", "rv_transactions_semantic_v1")
+INDEX = os.getenv("SEMANTIC_INDEX", "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20")
 WINDOW = 50
 KNN_K = 50
 NUM_CANDIDATES = 150
