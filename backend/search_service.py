@@ -23,8 +23,9 @@ from export import get_client  # noqa: E402
 from pipeline.embedder import E5Embedder  # noqa: E402
 from pipeline.search_document import normalized_identifier, normalized_text  # noqa: E402
 from backend.query_intent import (  # noqa: E402
-    NEGATION, concepts, evidence, explicit_identifier, extract_constraints, property_intent,
-    semantic_query, words,
+    NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, concepts, correct_property_spelling,
+    evidence, explicit_identifier, extract_constraints, place_suffix, place_words,
+    property_intent, semantic_query, words,
 )
 
 INDEX = os.getenv("SEMANTIC_INDEX", "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20")
@@ -42,9 +43,9 @@ PARTIAL_ID_RE = re.compile(r"^[0-9a-f]{8,23}$", re.I)
 PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 SERIAL_RE = re.compile(r"^[A-Za-z0-9]{1,12}/[0-9]{4}$")
 BARE_NUMBER = re.compile(r"[0-9]+(?:[./-][0-9]+)*")
-PLACE_FIELDS = ("district_aliases", "taluka_aliases", "village_aliases")
+PLACE_FIELDS = PLACE_ALIAS_FIELDS
 EXACT_PLACE_FIELDS = (*(f"{field}.exact" for field in PLACE_FIELDS),
-                      "district_name", "taluka", "village")
+                      *PLACE_NAME_FIELDS)
 
 
 def detect_exact(q: str):
@@ -135,7 +136,7 @@ class SearchService:
             raise SearchUnavailable("Elasticsearch timed out or returned incomplete results")
         return response
 
-    def _lexical(self, q: str, filters: dict, facets: bool = False) -> dict:
+    def _lexical(self, q: str, filters: dict, facets: bool = False, *, fuzzy_place: str | None = None) -> dict:
         matches = concepts(q)
         text_fields = ["property_description^3", "property_description_native^3",
                        "search_text", "district_aliases^2", "taluka_aliases^2", "village_aliases^2",
@@ -151,6 +152,11 @@ class SearchService:
             {"multi_match": {"query": q, "type": "best_fields", "fields": text_fields}},
             {"multi_match": {"query": q, "type": "phrase", "fields": phrase_fields, "boost": 2}},
         ]
+        if fuzzy_place:
+            should.append({"multi_match": {
+                "query": fuzzy_place, "fields": [*PLACE_FIELDS, *(f"{field}.text" for field in PLACE_NAME_FIELDS)],
+                "fuzziness": 1, "max_expansions": 20, "boost": 2,
+            }})
         if not property_intent(q, matches):
             should.append({"multi_match": {
                 "query": q, "fields": ["buyer_name_text^3", "seller_name_text^3",
@@ -266,11 +272,16 @@ class SearchService:
         lex_hits, knn_hits, exact_hits = [], [], []
         exact_info = detect_exact(q)
         typed_id = explicit_identifier(q)
+        spelling = correct_property_spelling(q) if mode == "auto" and not (exact_info or typed_id) else q
+        if is_property and spelling != q:
+            q = spelling
+            matches = concepts(q)
+        fuzzy_place = place_suffix(q) if mode == "auto" and is_property else None
 
         def run_lexical(*, include_facets: bool = False):
             t0 = time.time()
-            r = self._lexical(q, filters, facets=include_facets)
-            timings["bm25_ms"] = round((time.time() - t0) * 1000)
+            r = self._lexical(q, filters, facets=include_facets, fuzzy_place=fuzzy_place)
+            timings["bm25_ms"] = timings.get("bm25_ms", 0) + round((time.time() - t0) * 1000)
             return r
 
         def run_semantic():
@@ -329,7 +340,18 @@ class SearchService:
                 lex_hits = r["hits"]["hits"]
                 facet_data = r.get("aggregations")
                 route = "auto:lexical"
-                if not any(evidence(q, hit.get("_source", {}), matches, fuzzy=True)[0] for hit in lex_hits[:5]):
+                if spelling != q and not any(
+                    evidence(q, hit.get("_source", {}), matches)[0] for hit in lex_hits[:5]
+                ):
+                    q = spelling
+                    matches = concepts(q)
+                    is_property = True
+                    fuzzy_place = place_suffix(q)
+                    route = "auto:hybrid_nl"
+                    lex_hits = run_lexical()["hits"]["hits"]
+                    facet_data = None
+                    knn_hits, _ = run_semantic()
+                elif not any(evidence(q, hit.get("_source", {}), matches, fuzzy=True)[0] for hit in lex_hits[:5]):
                     extra, ok = run_semantic()
                     if ok and extra:
                         route = "auto:lexical+semantic_fallback"
@@ -347,10 +369,13 @@ class SearchService:
         if mode == "auto" and q and fused and not exact_hits:
             accepted = []
             negated = bool(NEGATION.intersection(words(q)))
+            if fuzzy_place and any(fuzzy_place in place_words(hit["_source"]) for hit in fused):
+                fuzzy_place = None
             for hit in fused:
                 strong, specific, missing = evidence(
                     q, hit["_source"], matches,
                     fuzzy=not is_property and hit["bm25_rank"] is not None,
+                    fuzzy_place=fuzzy_place if hit["bm25_rank"] is not None else None,
                 )
                 corroborated = (not negated and specific > 0 and missing <= 1
                                 and (hit["knn_score"] or 0) >= SEMANTIC_EVIDENCE_SCORE)

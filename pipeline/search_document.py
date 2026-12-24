@@ -20,6 +20,7 @@ GENERIC_LABEL = re.compile(
 )
 BHK = re.compile(r"(?<!\w)([1-9])\s*b\.?\s*h\.?\s*k\b", re.I)
 BHK_NEGATION = re.compile(r"\b(?:not|no|without|except)\s+(?:an?\s+)?$", re.I)
+IDENTIFIER_SEPARATOR = re.compile(r"\s*([/.-])\s*")
 MISSING = {"", "-", "n/a", "none", "null", "not_found", "nan", "unknown"}
 IDENTIFIER_LABELS = {
     "survey_numbers": "Survey number",
@@ -40,7 +41,7 @@ def normalized_text(value: str) -> str:
 def normalized_identifier(value: str) -> str:
     digits = "".join(str(unicodedata.decimal(ch)) if ch.isdecimal() else ch
                      for ch in normalized_text(value))
-    return re.sub(r"\s*([/.-])\s*", r"\1", digits).casefold()
+    return IDENTIFIER_SEPARATOR.sub(r"\1", digits).casefold()
 
 
 def values(*items) -> list[str]:

@@ -50,6 +50,32 @@ class SearchAccuracyTests(unittest.TestCase):
         self.assertEqual(len(result["hits"]), 1)
         self.service.embedder.embed.assert_not_called()
 
+    def test_auto_corrects_place_suffix_only_with_location_evidence(self):
+        relevant = hit("relevant", property_description="A flat", district_name="Pune")
+        description_only = hit("description", property_description="A flat near Pune", district_name="Nashik")
+        self.responses([description_only, relevant], [])
+
+        result = self.service.search("flat in Puen")
+
+        self.assertEqual([h["_id"] for h in result["hits"]], ["relevant"])
+        body = self.service.client.search.call_args_list[0].kwargs["body"]
+        place_matches = [
+            clause["multi_match"] for clause in body["query"]["bool"]["should"]
+            if clause.get("multi_match", {}).get("fuzziness") == 1
+        ]
+        self.assertEqual(len(place_matches), 1)
+        self.assertEqual(place_matches[0]["query"], "puen")
+        self.assertIn("district_name.text", place_matches[0]["fields"])
+
+    def test_auto_prefers_exact_place_suffix_when_available(self):
+        exact = hit("exact", property_description="A flat", district_name="Pune")
+        similar = hit("similar", property_description="A flat", village="Pure")
+        self.responses([similar, exact], [])
+
+        result = self.service.search("flat in Pune")
+
+        self.assertEqual([h["_id"] for h in result["hits"]], ["exact"])
+
     def test_typed_identifier_preserves_short_number_and_place_filter(self):
         self.assertEqual(explicit_identifier("गट क्र. ७ in Pune"),
                          (("gat_numbers",), "7", "Pune"))
@@ -69,6 +95,15 @@ class SearchAccuracyTests(unittest.TestCase):
         self.assertTrue(any("doc_no" in clause.get("term", {}) for clause in clauses))
         self.assertEqual(clauses[-1]["prefix"]["id"]["boost"], 0.1)
 
+    def test_typed_identifier_remains_exact_with_year_range(self):
+        self.responses([hit("match")])
+        result = self.service.search("flat 305 and registered between 2018 and 2021")
+        query = self.service.client.search.call_args.kwargs["body"]["query"]["bool"]
+        self.assertEqual(result["effective_route"], "exact:structured_identifier")
+        self.assertEqual(query["should"][0]["term"]["flat_numbers"]["value"], "305")
+        self.assertIn({"terms": {"year": ["2018", "2019", "2020", "2021"]}}, query["filter"])
+        self.service.embedder.embed.assert_not_called()
+
     def test_multilingual_expansion_uses_whole_phrases(self):
         query = "दोन बेडरूमचा फ्लॅट"
         fields = {"property_description": "Apartment with 2 BHK"}
@@ -87,6 +122,88 @@ class SearchAccuracyTests(unittest.TestCase):
         self.assertEqual(extract_constraints("flat under 50 lakh")[1], [])
         self.assertEqual(extract_constraints("market value under 50 thousand")[1], [])
         self.assertEqual(extract_constraints("flat carpet area over 500 sq ft")[1], [])
+
+    def test_inclusive_query_ranges_and_selected_filters_apply_to_both_branches(self):
+        self.responses([], [])
+        self.service.search(
+            "flat market value between 40 and 60 lakh, registered between 2020 and 2023",
+            filters={"max_market_value": 5_500_000},
+        )
+        lexical, vector = [call.kwargs["body"] for call in self.service.client.search.call_args_list]
+        clauses = lexical["query"]["bool"]["filter"]
+        self.assertEqual(clauses, vector["knn"]["filter"]["bool"]["filter"])
+        self.assertIn({"range": {"market_value": {"gte": 4_000_000, "lte": 6_000_000}}}, clauses)
+        self.assertIn({"range": {"market_value": {"lte": 5_500_000}}}, clauses)
+        self.assertIn({"terms": {"year": ["2020", "2021", "2022", "2023"]}}, clauses)
+        self.assertEqual(lexical["query"]["bool"]["should"][0]["multi_match"]["query"], "flat")
+
+    def test_range_only_search_does_not_require_embeddings(self):
+        self.responses([hit("range-match")])
+        result = self.service.search("show me properties with area between 500 and 900 sq ft")
+        self.assertEqual(result["effective_route"], "auto:structured_filters")
+        self.assertEqual([item["_id"] for item in result["hits"]], ["range-match"])
+        query = self.service.client.search.call_args.kwargs["body"]["query"]["bool"]
+        self.assertEqual(query, {"filter": [{"range": {"area_sq_feet": {"gte": 500, "lte": 900}}}]})
+        self.service.embedder.embed.assert_not_called()
+
+    def test_mixed_market_value_units_compare_normalized_amounts(self):
+        self.assertEqual(
+            extract_constraints("market value between 90 lakh and 1.2 crore"),
+            ("", [{"range": {"market_value": {"gte": 9_000_000, "lte": 12_000_000}}}]),
+        )
+
+    def test_ambiguous_or_invalid_ranges_do_not_become_filters(self):
+        for query in (
+            "flat under 40 lakh or market value between 80 and 90 lakh",
+            "flat not registered between 2020 and 2023",
+            "market value between 60 and 40 lakh",
+            "market value between 40 and 60 thousand",
+            "carpet area between 500 and 900 sq ft",
+            "area between 500 and 900 square meters",
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(extract_constraints(query), (query, []))
+
+    def test_auto_corrects_property_typos_without_admitting_generic_hits(self):
+        for typo, amenity in (("parkng", "parking"), ("praking", "parking"), ("balcnoy", "balcony")):
+            with self.subTest(typo=typo):
+                query = f"flat with {typo}"
+                relevant = hit("match", property_description=f"Flat with {amenity}")
+                unrelated = hit("generic", 0.99, property_description="Flat for sale")
+                self.responses([unrelated, relevant], [unrelated])
+                result = self.service.search(query)
+                self.assertEqual(result["query"], query)
+                self.assertEqual([item["_id"] for item in result["hits"]], ["match"])
+                lexical = self.service.client.search.call_args_list[-2].kwargs["body"]["query"]["bool"]
+                self.assertTrue(any(
+                    clause.get("multi_match", {}).get("query") == amenity
+                    for group in lexical["should"]
+                    for clause in group.get("dis_max", {}).get("queries", [])
+                ))
+
+    def test_auto_accepts_short_place_transposition_with_lexical_evidence(self):
+        self.responses([hit("match", district_name="Pune")])
+        result = self.service.search("Puen")
+        self.assertEqual([item["_id"] for item in result["hits"]], ["match"])
+        self.service.embedder.embed.assert_not_called()
+
+    def test_auto_preserves_exact_name_that_resembles_a_property_typo(self):
+        self.responses([hit("person", buyer_name_text="Parkign")])
+        result = self.service.search("Parkign")
+        self.assertEqual([item["_id"] for item in result["hits"]], ["person"])
+        self.service.embedder.embed.assert_not_called()
+
+    def test_manual_modes_keep_literal_query(self):
+        query = "flat with parkng market value between 40 and 60 lakh"
+        for mode, response_count in (("keyword", 1), ("hybrid", 2)):
+            with self.subTest(mode=mode):
+                self.service.client.search.reset_mock()
+                self.responses(*([[]] * response_count))
+                self.service.search(query, mode=mode)
+                request = self.service.client.search.call_args_list[0].kwargs["body"]["query"]["bool"]
+                self.assertEqual(request["should"][0]["multi_match"]["query"], query)
+                self.assertEqual(request["filter"], [])
+        self.service.embedder.embed.assert_called_once_with(query)
 
     def test_hybrid_does_not_compute_unused_aggregations(self):
         self.responses([], [])

@@ -22,8 +22,11 @@ PARTY_LABEL = re.compile(
     re.I,
 )
 SENSITIVE_ID = re.compile(r"(?<!\w)[A-Z]{5}[0-9]{4}[A-Z](?!\w)", re.I)
+REPRESENTATIVE_MARKER = re.compile(r"\b(?:chya|tarphe|dastaaivaja|praveshasathi)\b", re.I)
+HONORIFIC = re.compile(r"\b(?:ku\.?\s*mu\.?|shri|shrimati|smt\.?|mr\.?|mrs\.?)\b", re.I)
+PARTY_METADATA = re.compile(r"\b(?:address|age|vaya|years|patta)\b", re.I)
 JUNK_PATTERNS = [
-    re.compile(r"\b(?:nam(?:a)?|no|number|number)\s*:\s*(?:0|-)\b", re.I),
+    re.compile(r"\b(?:nam(?:a)?|no|number)\s*:\s*(?:0|-)\b", re.I),
     re.compile(r":\s*-\s*[,;]"),
     re.compile(r"\b0\s*,\s*"),
 ]
@@ -32,14 +35,13 @@ JUNK_PATTERNS = [
 def clean_ws(text) -> str:
     if not text:
         return ""
-    text = str(text).replace("\xa0", " ")
-    return re.sub(r"\s+", " ", text).strip(" ,;")
+    return " ".join(str(text).split()).strip(" ,;")
 
 
 def strip_junk(text: str) -> str:
     for pat in JUNK_PATTERNS:
         text = pat.sub(" ", text)
-    text = re.sub(r"\s+", " ", text).strip(" ,;-")
+    text = " ".join(text.split()).strip(" ,;-")
     return PAN_RE.sub(" ", text)  # absolutely no PAN in searchable/embedded text
 
 
@@ -49,8 +51,8 @@ def clean_person_name(name: str) -> str:
     if "(" in name and ")" in name:
         name = name.rsplit(")", 1)[-1].strip()
     # "... chya tarphe ..." (on behalf of ...) -> keep only the person's own name
-    name = re.split(r"\b(?:chya|tarphe|dastaaivaja|praveshasathi)\b", name, flags=re.I)[0]
-    name = re.sub(r"\b(?:ku\.?\s*mu\.?|shri|shrimati|smt\.?|mr\.?|mrs\.?)\b", "", name, flags=re.I)
+    name = REPRESENTATIVE_MARKER.split(name, maxsplit=1)[0]
+    name = HONORIFIC.sub("", name)
     return strip_junk(name)
 
 
@@ -62,17 +64,21 @@ def parse_persons(latin_text: str, *, expanded: bool = False):
     # Drop the leading "1):" enumerators, split into per-person segments.
     segments = [s.strip() for s in SEGMENT_RE.split(text) if s.strip()]
     names, addresses = [], []
+    seen_names = set()
+    name_pattern = PARTY_LABEL if expanded else NAME_RE
     for seg in segments:
-        m = (PARTY_LABEL if expanded else NAME_RE).search(seg)
+        m = name_pattern.search(seg)
         if m:
             name = clean_person_name(m.group(1))
             if expanded:
                 name = clean_ws(SENSITIVE_ID.sub(" ", name)).strip("- .")
-                if re.search(r"\b(?:address|age|vaya|years|patta)\b", name, re.I):
+                if PARTY_METADATA.search(name):
                     continue
             if name and len(name) > 1:
                 name = name.title() if name.islower() else name
-                if name.lower() not in {n.lower() for n in names}:
+                key = name.lower()
+                if key not in seen_names:
+                    seen_names.add(key)
                     names.append(name)
         a = ADDR_RE.search(seg)
         if a:
