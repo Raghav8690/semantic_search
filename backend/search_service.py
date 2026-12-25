@@ -23,9 +23,9 @@ from export import get_client  # noqa: E402
 from pipeline.embedder import E5Embedder  # noqa: E402
 from pipeline.search_document import normalized_identifier, normalized_text  # noqa: E402
 from backend.query_intent import (  # noqa: E402
-    FILLER, NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, concepts, correct_property_spelling,
-    evidence, explicit_identifier, extract_constraints, place_suffix, place_words,
-    property_intent, semantic_query, words,
+    FILLER, NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, _within_edits, concepts,
+    correct_property_spelling, evidence, explicit_identifier, extract_constraints,
+    place_suffix, place_words, property_intent, semantic_query, words,
 )
 
 INDEX = os.getenv("SEMANTIC_INDEX", "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20")
@@ -116,7 +116,7 @@ class SearchService:
     @staticmethod
     def _filter_clause(filters: dict) -> list:
         clauses = []
-        for field in ("property_type", "property_category", "district_name", "taluka", "village", "pincode", "year"):
+        for field in ("property_type", "property_category", "project_status", "project_type", "district_name", "taluka", "village", "pincode", "year"):
             vals = filters.get(field)
             if vals:
                 clauses.append({"terms": {field: vals if isinstance(vals, list) else [vals]}})
@@ -129,6 +129,33 @@ class SearchService:
             clauses.append({"range": {"market_value": rng}})
         clauses.extend(filters.get("_query_constraints", []))
         return clauses
+
+    @staticmethod
+    def _adapt_constraints(clauses: list) -> list:
+        """Map generic constraint fields to the Maharashtra index's field names/units.
+
+        area_sq_feet (sqft) -> land_area_sqmts (sqm, values /10.7639);
+        market_value -> estimated_project_cost (INR, unchanged).
+        """
+        def walk(node):
+            if isinstance(node, dict):
+                out = {}
+                for k, v in node.items():
+                    if k == "area_sq_feet" and isinstance(v, dict):
+                        out["land_area_sqmts"] = {
+                            op: (val / 10.7639 if isinstance(val, (int, float)) else val)
+                            for op, val in v.items()
+                        }
+                    elif k == "market_value":
+                        out["estimated_project_cost"] = walk(v)
+                    else:
+                        out[k] = walk(v)
+                return out
+            if isinstance(node, list):
+                return [walk(x) for x in node]
+            return node
+
+        return walk(clauses)
 
     # -- branches -------------------------------------------------------------
     def _search_index(self, body: dict, index: str | None = None) -> dict:
@@ -156,14 +183,16 @@ class SearchService:
                        "district^2", "city^2", "amenities^2", "unit_types^2", "professionals^2"]
         phrase_fields = ["buyer_name_aliases^5", "seller_name_aliases^5", "buyer_name_text^4",
                          "seller_name_text^4", "building_name^4", "property_description^2",
-                         "property_description_native^2", *PLACE_FIELDS]
+                         "property_description_native^2", *PLACE_FIELDS,
+                         "project_name^4", "promoter_name^4", "amenities^3", "search_text^2"]
         should = [
             {"multi_match": {"query": q, "type": "best_fields", "fields": text_fields}},
             {"multi_match": {"query": q, "type": "phrase", "fields": phrase_fields, "boost": 2}},
         ]
         if fuzzy_place:
             should.append({"multi_match": {
-                "query": fuzzy_place, "fields": [*PLACE_FIELDS, *(f"{field}.text" for field in PLACE_NAME_FIELDS)],
+                "query": fuzzy_place,
+                "fields": [*PLACE_FIELDS, *PLACE_NAME_FIELDS, *(f"{field}.text" for field in PLACE_NAME_FIELDS)],
                 "fuzziness": 1, "max_expansions": 20, "boost": 2,
             }})
         if not property_intent(q, matches):
@@ -279,11 +308,34 @@ class SearchService:
             # the cleaned remaining text is what gets embedded/searched.
             q, constraints = extract_constraints(q)
             if constraints:
+                if profile == "maharashtra":
+                    constraints = self._adapt_constraints(constraints)
                 filters = {**filters, "_query_constraints": constraints}
+        if profile == "maharashtra" and mode == "auto":
+            # Generic type/status intent words -> filters on this index's vocabulary.
+            toks = set(words(q))
+            type_hits = [v for tok, v in (
+                ("residential", "Residential / Group Housing"), ("commercial", "Commercial"),
+                ("plotted", "Plotted"), ("mixed", "Mixed"),
+            ) if tok in toks]
+            if ("other" in toks or "others" in toks) and "Others" not in type_hits:
+                type_hits.append("Others")
+            if type_hits and "project_type" not in filters:
+                filters["project_type"] = type_hits
+            status_hits = [v for tok, v in (
+                ("completed", "Completed"), ("active", "Active"),
+                ("lapsed", "Lapsed"), ("revoked", "Revoked"),
+            ) if tok in toks]
+            if "deregistered" in toks or "de-registered" in q.lower() or "de registered" in q.lower():
+                status_hits.append("De-Registered")
+            if "abeyance" in toks:
+                status_hits.append("Under Abeyance As Per Order")
+            if status_hits and "project_status" not in filters:
+                filters["project_status"] = status_hits
         matches = concepts(q)
         is_property = property_intent(q, matches)
         short_number = bool(BARE_NUMBER.fullmatch(normalized_identifier(q)))
-        if len(q) < 2 and not (constraints or (mode == "auto" and short_number and filters)):
+        if len(q) < 3 and not (constraints or (mode == "auto" and short_number and filters)):
             return [], "quality_gate:too_short", False, {}, None, False
         degraded = False
         route = None
@@ -403,6 +455,12 @@ class SearchService:
         if mode == "auto" and q and fused and not exact_hits and (set(words(q)) - FILLER):
             accepted = []
             negated = bool(NEGATION.intersection(words(q)))
+            meaningful_tokens = set(words(q)) - FILLER
+            place_vocab: set[str] = set()
+            for _h in fused:
+                place_vocab.update(place_words(_h["_source"]))
+            place_tokens = meaningful_tokens & place_vocab
+            missing_allowance = max(1, int(0.34 * len(meaningful_tokens))) if meaningful_tokens else 1
             if fuzzy_place and any(fuzzy_place in place_words(hit["_source"]) for hit in fused):
                 fuzzy_place = None
             for hit in fused:
@@ -422,11 +480,16 @@ class SearchService:
                 # Cross-script queries have no latin token evidence by construction, so a
                 # slightly lower cosine bar applies to them (0.85 ES-score ~= 0.70 cosine).
                 score_bar = 0.85 if nonlatin_dominant else SEMANTIC_EVIDENCE_SCORE
+                hit_place = place_words(hit["_source"])
+                place_ok = all(
+                    any(w == t or _within_edits(t, w, 1) for w in hit_place)
+                    for t in place_tokens
+                )
                 corroborated = (hit["knn_score"] or 0) >= score_bar and (
                     nonlatin_dominant
-                    or (not negated and specific > 0 and missing <= 1)
+                    or (not negated and specific > 0 and missing <= missing_allowance and place_ok)
                 )
-                if strong or corroborated:
+                if (strong and place_ok) or corroborated:
                     accepted.append(hit)
             if not accepted:
                 route += "+quality_gate:empty"

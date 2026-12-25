@@ -336,6 +336,13 @@ function HitCard({ hit, rank, onOpen }: { hit: Hit; rank: number; onOpen: () => 
   const buyer = names(s.buyer_names);
   const price = inr(s.market_value);
   const chips = [s.village, s.taluka, s.city, s.district_name, s.district, s.pincode].filter(Boolean).map(String);
+  const amenities = names(s.amenities);
+  const bStatuses = names(s.building_statuses);
+  const figures: string[] = [];
+  if (typeof s.land_area_sqmts === "number") figures.push(`Land ${s.land_area_sqmts.toLocaleString("en-IN")} sqm`);
+  if (s.total_units != null) figures.push(`Units ${String(s.total_units)}`);
+  if (s.residential_units != null) figures.push(`Residential ${String(s.residential_units)}`);
+  if (s.start_date) figures.push(`Start ${String(s.start_date)}`);
   const isMaha = hit.source_index === "maharashtra" || !!s.project_name;
   const title = s.project_name ? String(s.project_name) : String(s.property_type ?? "Property");
   return (
@@ -354,13 +361,22 @@ function HitCard({ hit, rank, onOpen }: { hit: Hit; rank: number; onOpen: () => 
           </h3>
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600">
             {s.project_name && s.promoter_name
-              ? <span className="flex items-center gap-1"><Building2 className="h-3.5 w-3.5 text-slate-400" />{String(s.promoter_name)}</span>
+              ? <span className="flex items-center gap-1"><Building2 className="h-3.5 w-3.5 text-slate-400" />{String(s.promoter_name)}{s.promoter_type ? <span className="text-slate-400">· {String(s.promoter_type)}</span> : null}</span>
               : seller[0] ? <span className="flex items-center gap-1"><User className="h-3.5 w-3.5 text-slate-400" />{seller[0]}<ArrowRight className="h-3.5 w-3.5 text-slate-300" />{buyer[0] ?? "—"}</span> : null}
             {price && <span className="flex items-center gap-1 font-medium text-emerald-700"><IndianRupee className="h-3.5 w-3.5" />{price.slice(1)}</span>}
             {s.doc_date ? <span className="flex items-center gap-1"><Calendar className="h-3.5 w-3.5 text-slate-400" />{String(s.doc_date)}</span> : null}
           </div>
+          {figures.length > 0 ? (
+            <div className="mt-1 text-xs font-medium text-slate-500">{figures.join(" · ")}</div>
+          ) : null}
           {s.property_description ? (
             <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-slate-600">{String(s.property_description)}</p>
+          ) : null}
+          {amenities.length > 0 ? (
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+              <span className="font-medium text-slate-600">Amenities:</span>{" "}
+              {amenities.slice(0, 4).join(", ")}{amenities.length > 4 ? ` +${amenities.length - 4} more` : ""}
+            </p>
           ) : null}
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {chips.map((c) => (
@@ -372,6 +388,11 @@ function HitCard({ hit, rank, onOpen }: { hit: Hit; rank: number; onOpen: () => 
             {s.serials ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Serial {String(s.serials)}</span> : null}
             {s.project_reg_id ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Reg {String(s.project_reg_id)}</span> : null}
             {s.project_status ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{String(s.project_status)}</span> : null}
+            {bStatuses.map((b) => (
+              <span key={b} className="flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-xs text-teal-700">
+                <Building2 className="h-3 w-3" />{b}
+              </span>
+            ))}
           </div>
         </div>
         <div className="text-right text-xs text-slate-500">
@@ -386,39 +407,89 @@ function HitCard({ hit, rank, onOpen }: { hit: Hit; rank: number; onOpen: () => 
 
 function DetailDrawer({ hit, onClose }: { hit: Hit; onClose: () => void }) {
   const s = hit._source;
-  const rows: [string, unknown][] = [
-    ["Document ID (internal)", hit._id], ["Source index", hit.source_index],
-    ["Project", s.project_name], ["Promoter", s.promoter_name], ["Project type", s.project_type],
-    ["Project status", s.project_status], ["Reg ID", s.project_reg_id],
-    ["Start / End", [s.start_date, s.end_date].filter(Boolean).join(" → ") || undefined],
-    ["Record ID", s.id], ["Serial", s.serials], ["Doc No / Year", [s.doc_no, s.year].filter(Boolean).join(" / ")],
-    ["SRO", [s.sro_name, s.sro_code].filter(Boolean).join(" ")],
-    ["Date", s.doc_date], ["Type", s.property_type], ["Category", s.property_category],
-    ["Market value", inr(s.market_value)], ["Area (sq ft)", s.area_sq_feet],
-    ["Building", s.building_name], ["Flat no", s.flat_no],
-    ["Village", s.village], ["Taluka", s.taluka], ["District", s.district_name], ["Pincode", s.pincode],
-    ["Survey no", s.survey_no],
-    ["Seller names", names(s.seller_names).join(", ")], ["Buyer names", names(s.buyer_names).join(", ")],
-    ["Seller addresses", names(s.seller_addresses).join(" | ")], ["Buyer addresses", names(s.buyer_addresses).join(" | ")],
+  const geo = s.geo_point && typeof s.geo_point === "object"
+    ? `${(s.geo_point as Record<string, unknown>).lat}, ${(s.geo_point as Record<string, unknown>).lon}`
+    : undefined;
+  const sections: { title: string; rows: [string, unknown][] }[] = [
+    {
+      title: "Project", rows: [
+        ["Project name", s.project_name],
+        ["Building names", names(s.building_names).join(", ")],
+        ["Advertised names", names(s.advertised_building_names).join(", ")],
+        ["Building statuses", names(s.building_statuses).join(", ")],
+        ["Project type", s.project_type], ["Project status", s.project_status],
+        ["Reg ID", s.project_reg_id], ["Project ID", s.project_id_num], ["Certificate ID", s.certificate_id],
+        ["Start date", s.start_date], ["End date", s.end_date], ["Approved date", s.approved_date],
+        ["Building", s.building_name], ["Flat no", s.flat_no],
+      ],
+    },
+    {
+      title: "Promoter", rows: [
+        ["Promoter name", s.promoter_name], ["Promoter type", s.promoter_type],
+        ["Partner names", names(s.partner_names).join(", ")],
+        ["Professionals", names(s.professionals).join(", ")],
+      ],
+    },
+    {
+      title: "Location", rows: [
+        ["Project address", s.project_address],
+        ["Village", s.village], ["Street", s.street], ["Locality", s.locality],
+        ["City", s.city], ["Taluka", s.taluka], ["District", s.district_name || s.district],
+        ["Pincode", s.pincode], ["Geo point", geo],
+      ],
+    },
+    {
+      title: "Units & land", rows: [
+        ["Land area", typeof s.land_area_sqmts === "number" ? `${s.land_area_sqmts.toLocaleString("en-IN")} sqm` : undefined],
+        ["Total units", s.total_units], ["Residential units", s.residential_units],
+        ["Unit types", names(s.unit_types).join(", ")],
+        ["Market value", inr(s.market_value)], ["Area (sq ft)", s.area_sq_feet],
+      ],
+    },
+    { title: "Amenities", rows: [["Amenities", names(s.amenities).join(", ")]] },
+    {
+      title: "Transaction", rows: [
+        ["Document ID (internal)", hit._id], ["Source index", hit.source_index],
+        ["Record ID", s.id], ["Serial", s.serials], ["Doc No / Year", [s.doc_no, s.year].filter(Boolean).join(" / ")],
+        ["SRO", [s.sro_name, s.sro_code].filter(Boolean).join(" ")],
+        ["Date", s.doc_date], ["Type", s.property_type], ["Category", s.property_category],
+        ["Survey no", s.survey_no],
+      ],
+    },
+    {
+      title: "Parties", rows: [
+        ["Seller names", names(s.seller_names).join(", ")], ["Buyer names", names(s.buyer_names).join(", ")],
+        ["Seller addresses", names(s.seller_addresses).join(" | ")], ["Buyer addresses", names(s.buyer_addresses).join(" | ")],
+      ],
+    },
   ];
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={onClose}>
       <div className="h-full w-full max-w-xl overflow-y-auto bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-lg font-semibold"><Building2 className="h-5 w-5 text-indigo-600" />Transaction detail</h2>
+          <h2 className="flex items-center gap-2 text-lg font-semibold"><Building2 className="h-5 w-5 text-indigo-600" />Document detail</h2>
           <button onClick={onClose} className="rounded-lg p-1 hover:bg-slate-100"><X className="h-5 w-5" /></button>
         </div>
         {s.property_description ? (
           <p className="mb-4 rounded-xl bg-slate-50 p-3 text-sm leading-relaxed text-slate-700">{String(s.property_description)}</p>
         ) : null}
-        <dl className="space-y-2">
-          {rows.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => (
-            <div key={k} className="grid grid-cols-[150px_1fr] gap-2 text-sm">
-              <dt className="font-medium text-slate-500">{k}</dt>
-              <dd className="break-words text-slate-800">{String(v)}</dd>
+        {sections.map((sec) => {
+          const visible = sec.rows.filter(([, v]) => v !== undefined && v !== null && v !== "");
+          if (!visible.length) return null;
+          return (
+            <div key={sec.title} className="mb-5">
+              <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">{sec.title}</h3>
+              <dl className="space-y-2">
+                {visible.map(([k, v]) => (
+                  <div key={k} className="grid grid-cols-[150px_1fr] gap-2 text-sm">
+                    <dt className="font-medium text-slate-500">{k}</dt>
+                    <dd className="break-words text-slate-800">{String(v)}</dd>
+                  </div>
+                ))}
+              </dl>
             </div>
-          ))}
-        </dl>
+          );
+        })}
         <p className="mt-4 text-xs text-slate-400">Vector arrays are never returned in search responses (guide §4).</p>
       </div>
     </div>
