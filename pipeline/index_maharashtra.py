@@ -57,6 +57,8 @@ INDEX_BODY = {
             "project_id_num": {"type": "long"},
             "certificate_id": {"type": "keyword"},
             "land_area_sqmts": {"type": "float"},
+            "estimated_project_cost": {"type": "float"},
+            "project_cost": {"type": "float"},
             "total_units": {"type": "long"},
             "residential_units": {"type": "long"},
             "start_date": {"type": "date", "format": "yyyy-MM-dd", "ignore_malformed": True},

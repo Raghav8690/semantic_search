@@ -178,6 +178,8 @@ def build_doc(src: dict) -> dict:
         "project_id_num": src.get("projectId"),
         "certificate_id": clean_ws(src.get("certificateId") or src.get("certificate_id_fallback")),
         "land_area_sqmts": dig(pod, "LandHeaderDetails", "land_area_sqmts") or dig(src, "other_details", "landHeaderDetails", "landAreaSqmts"),
+        "estimated_project_cost": src.get("estimated_project_cost"),
+        "project_cost": src.get("project_cost"),
         "total_units": total_units("totalUnitCount"),
         "residential_units": total_units("residentialUnitCount"),
         "start_date": src.get("start_date") or "",
