@@ -374,11 +374,24 @@ class SearchService:
             for hit in fused:
                 strong, specific, missing = evidence(
                     q, hit["_source"], matches,
-                    fuzzy=not is_property and hit["bm25_rank"] is not None,
+                    # Fuzzy matching inside evidence() is restricted to place/person
+                    # vocabulary, so it is safe for property queries too (e.g.
+                    # vijayanagar~vijaynagar, villge~village place tokens).
+                    fuzzy=hit["bm25_rank"] is not None,
                     fuzzy_place=fuzzy_place if hit["bm25_rank"] is not None else None,
                 )
-                corroborated = (not negated and specific > 0 and missing <= 1
-                                and (hit["knn_score"] or 0) >= SEMANTIC_EVIDENCE_SCORE)
+                # Non-Latin-dominant queries can't token-match latin fields; for them a
+                # strong multilingual embedding score is itself the evidence (generic rule).
+                nonlatin_dominant = (
+                    sum(1 for c in original_q if ord(c) > 127) > max(len(original_q), 1) / 2
+                )
+                # Cross-script queries have no latin token evidence by construction, so a
+                # slightly lower cosine bar applies to them (0.85 ES-score ~= 0.70 cosine).
+                score_bar = 0.85 if nonlatin_dominant else SEMANTIC_EVIDENCE_SCORE
+                corroborated = (hit["knn_score"] or 0) >= score_bar and (
+                    nonlatin_dominant
+                    or (not negated and specific > 0 and missing <= 1)
+                )
                 if strong or corroborated:
                     accepted.append(hit)
             if not accepted:
@@ -405,6 +418,19 @@ class SearchService:
                 for name, agg in facet_data.items()
             }
         return result
+
+    # -- refresh_interval control (testing-prototype load management) -------
+    def get_refresh_interval(self) -> dict:
+        try:
+            body = getattr(self.client.indices.get_settings(index=INDEX), "body", {})
+            value = body[INDEX]["settings"]["index"].get("refresh_interval", "1s")
+        except Exception:
+            value = "1s"
+        return {"index": INDEX, "refresh_interval": value, "enabled": value not in ("-1", "-1s")}
+
+    def set_refresh_interval(self, enabled: bool) -> dict:
+        self.client.indices.put_settings(index=INDEX, settings={"refresh_interval": "1s" if enabled else "-1"})
+        return self.get_refresh_interval()
 
     def health(self) -> dict:
         ok = False

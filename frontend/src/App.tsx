@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowRight, Building2, Calendar, ChevronLeft, ChevronRight, IndianRupee,
-  MapPin, Search, Sparkles, User, X, Zap,
+  MapPin, Pause, Play, Search, Sparkles, User, X, Zap,
 } from "lucide-react";
-import { health, search, type Hit, type SearchFilters, type SearchResponse } from "./api";
+import { getRefreshInterval, health, search, setRefreshInterval, type Hit, type SearchFilters, type SearchResponse } from "./api";
 import LiveSearchTest from "./LiveSearchTest";
 
 const MODES = [
@@ -39,6 +39,8 @@ export default function App() {
   const [docCount, setDocCount] = useState<number | null>(null);
   const [esOk, setEsOk] = useState<boolean | null>(null);
   const [index, setIndex] = useState<string | null>(null);
+  const [refreshEnabled, setRefreshEnabled] = useState<boolean | null>(null);
+  const [refreshBusy, setRefreshBusy] = useState(false);
   const [view, setView] = useState<"search" | "live-test">(
     () => new URLSearchParams(window.location.search).get("view") === "live-test" ? "live-test" : "search",
   );
@@ -54,7 +56,23 @@ export default function App() {
     health()
       .then((h) => { setEsOk(h.elasticsearch); setDocCount(h.doc_count); setIndex(h.index); })
       .catch(() => setEsOk(false));
+    getRefreshInterval()
+      .then((r) => setRefreshEnabled(r.enabled))
+      .catch(() => setRefreshEnabled(null));
   }, []);
+
+  async function toggleRefresh() {
+    if (refreshEnabled === null || refreshBusy) return;
+    setRefreshBusy(true);
+    try {
+      const r = await setRefreshInterval(!refreshEnabled);
+      setRefreshEnabled(r.enabled);
+    } catch {
+      // keep current state on failure; backend startup/shutdown defaults still apply
+    } finally {
+      setRefreshBusy(false);
+    }
+  }
 
   const filters = (): SearchFilters => ({
     ...(fType ? { property_type: [fType] } : {}),
@@ -93,7 +111,17 @@ export default function App() {
               Adaptive hybrid · multilingual-e5-base (CPU) · {docCount?.toLocaleString("en-IN") ?? "…"} docs indexed
             </p>
           </div>
-          <span className="ml-auto flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs">
+          <button
+            type="button"
+            onClick={toggleRefresh}
+            disabled={refreshEnabled === null || refreshBusy}
+            title={refreshEnabled ? "Index refresh every 1s — click to stop (set -1) and reduce server load" : "Index refresh stopped (-1) — click to start (set 1s)"}
+            className={`ml-auto flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition disabled:opacity-50 ${refreshEnabled ? "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30" : "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"}`}
+          >
+            {refreshEnabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            Refresh {refreshEnabled === null ? "…" : refreshEnabled ? "ON · 1s" : "OFF · -1"}
+          </button>
+          <span className="flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs">
             <span className={`h-2 w-2 rounded-full ${esOk ? "bg-emerald-400" : "bg-red-400"}`} />
             Elasticsearch {esOk === null ? "…" : esOk ? "connected" : "offline"}
           </span>

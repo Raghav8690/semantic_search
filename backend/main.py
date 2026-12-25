@@ -15,7 +15,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.search_service import SearchService, SearchUnavailable  # noqa: E402
 
-app = FastAPI(title="rv_transactions semantic search")
+import contextlib  # noqa: E402
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Backend running  -> refresh_interval = 1s (docs visible promptly while testing)
+    # Backend stopping -> refresh_interval = -1 (no periodic refresh load on the server)
+    try:
+        print("startup: refresh_interval ->", service.set_refresh_interval(True))
+    except Exception as exc:  # never block startup on ES settings
+        print(f"startup: could not set refresh_interval=1s ({exc})")
+    try:
+        yield
+    finally:
+        try:
+            print("shutdown: refresh_interval ->", service.set_refresh_interval(False))
+        except Exception as exc:
+            print(f"shutdown: could not set refresh_interval=-1 ({exc})")
+
+
+app = FastAPI(title="rv_transactions semantic search", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -53,6 +73,20 @@ class SearchRequest(BaseModel):
 @app.get("/api/health")
 def health():
     return service.health()
+
+
+class RefreshIntervalRequest(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/refresh-interval")
+def get_refresh_interval():
+    return service.get_refresh_interval()
+
+
+@app.post("/api/refresh-interval")
+def set_refresh_interval(req: RefreshIntervalRequest):
+    return service.set_refresh_interval(req.enabled)
 
 
 @app.post("/api/search")

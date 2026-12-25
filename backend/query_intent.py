@@ -47,6 +47,9 @@ ALIASES = {
     "well": ("well", "विहीर", "कुआँ"),
     "borewell": ("borewell", "bore well", "tube well", "बोअरवेल", "बोरवेल"),
     "warehouse godown": ("warehouse", "godown", "space for storage in a warehouse", "गोदाम"),
+    "for rent": ("rent", "rental", "for rent", "भाड्याने", "भाड्यासाठी", "किरायावर", "किराया",
+                 "किराये पर", "भाड़े पर", "किरायाने"),
+    "for sale": ("for sale", "विक्रीसाठी", "विक्रीस", "बिक्री के लिए", "बेचने के लिए"),
     "lift elevator": ("lift", "elevator", "लिफ्ट"),
     "road access": ("approach road", "road access", "access to a road", "रस्त्याची सोय", "सड़क की सुविधा"),
     "plot": ("plot", "land plot", "भूखंड", "प्लॉट"),
@@ -55,17 +58,36 @@ ALIASES = {
 FILLER = set(
     "a an the for in at near is of to on from with and or are this that show find "
     "property properties transaction transactions available space private access facility has having "
-    "असलेला असलेले असलेली जवळ मध्ये किंवा वाला वाली वाले का की के में और या की".split()
+    # Generic Hinglish / Marathi-latin function words (not query-specific):
+    "ki ke ka liye hai hain mein mujhe chahiye bhi aur ko se ne yeh woh kya bohot bahut "
+    "accha achi koi madhil madhye aahe ahe mala mhanje hyat hyala tyat "
+    "असलेला असलेले असलेली जवळ मध्ये किंवा वाला वाली वाले का की के में और या की "
+    "मधील आहे आहेत मला".split()
 )
-BROAD = {"property", "flat", "house", "plot", "land", "sale", "apartment", "farm", "farmland"}
+BROAD = {"property", "flat", "house", "plot", "land", "sale", "apartment", "farm", "farmland",
+         # Generic descriptive/intent words in EN/Hinglish/Marathi/Hindi: these may be
+         # absent verbatim from a relevant doc and must not count as evidence "missing".
+         "residential", "commercial", "village", "rent", "rental", "cheap", "sasta", "buy",
+         "kharidna", "lena", "new", "big", "small",
+         "घर", "जमीन", "मालमत्ता", "प्लॉट", "भूखंड", "शेतजमीन", "सदनिका", "खरेदी", "विक्री", "भाड्याने"}
 NEGATION = {"not", "no", "without", "except", "नाही", "बिना", "नहीं", "विना"}
 # Accept standard and Indian digit grouping. Treat an unqualified first amount
 # as using the trailing scale, as in "between 20 and 50 lakh".
-COMPARISON = r"under|below|over|above|at most|at least"
+# Comparisons include generic Hinglish forms (se kam / zyada / upar / neeche).
+COMPARISON = r"under|below|over|above|at most|at least|se\s+kam|se\s+zyada|kam|zyada|neeche|upar"
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?"
 CURRENCY = r"(?:₹\s*|rs\.?\s*|inr\s+)?"
 SCALE = r"crores?|lakhs?|lacs?"
-SQ_FT = r"(?:sq\.?\s*ft\.?|square feet)"
+SQ_FT = r"(?:sq\.?\s*ft\.?|square\s+feet|sq\.?\s*m\.?(?:eter|etres?)?|square\s+met(?:er|re)s?)"
+# Bare forms: the unit/scale itself identifies the field, so no label word is required
+# ("under 1000 sqft", "over 2 crore", "50 lakh se kam"). Unlabeled bare numbers never match.
+SQUARE_FEET_BARE = re.compile(rf"\b({COMPARISON})\s+({NUMBER})\s*({SQ_FT})(?!\w)", re.I)
+MARKET_BARE = re.compile(
+    rf"\b({COMPARISON})\s+({CURRENCY})({NUMBER})\s*({SCALE}|k|thousand|million)s?\b", re.I,
+)
+# Hinglish postfix comparatives: "1000 sqft se kam", "50 lakh se zyada" (operator after value).
+AREA_POSTFIX = re.compile(rf"\b({NUMBER})\s*({SQ_FT})\s+(se\s+kam|se\s+zyada|se\s+neeche|se\s+upar|kam|zyada)\b", re.I)
+MARKET_POSTFIX = re.compile(rf"\b({NUMBER})\s*({SCALE}|k|thousand|million)s?\s+(se\s+kam|se\s+zyada|kam|zyada)\b", re.I)
 MARKET_END = (
     rf"(?!\w|,\s*\d|\.\d|\s*(?:,\s*)?(?:{SCALE}|lkh|cr|k|thousand|million|billion|"
     rf"usd|eur|dollars?|{SQ_FT})\b|\s*[%$€£])"
@@ -112,9 +134,23 @@ class _WordTranslation(dict[int, int]):
 _WORD_TRANSLATION = _WordTranslation()
 
 
+_LOCATIVE_SUFFIXES = ("मधील", "मध्ये", "मधून", "तील")
+
+
+def _split_locative(token: str) -> list[str]:
+    """Split generic Marathi locative compounds: जळगावमधील -> [जळगाव, मधील]."""
+    for suf in _LOCATIVE_SUFFIXES:
+        if token.endswith(suf) and len(token) > len(suf) + 2:
+            return [token[:-len(suf)], suf]
+    return [token]
+
+
 def words(text: str) -> list[str]:
     normalized = unicodedata.normalize("NFKC", text).casefold()
-    return normalized.translate(_WORD_TRANSLATION).split()
+    out: list[str] = []
+    for tok in normalized.translate(_WORD_TRANSLATION).split():
+        out.extend(_split_locative(tok))
+    return out
 
 
 def _within_edits(left: str, right: str, limit: int) -> bool:
@@ -233,14 +269,81 @@ def _market_amount(number: str, scale: str | None) -> float:
     return value
 
 
+# Generic place-negation triggers across English, Hinglish, Marathi-latin and Devanagari.
+# The place phrase that follows becomes a must_not filter; the phrase is then removed
+# from the searchable text so evidence/concepts don't penalize its tokens.
+NEGATION_TRIGGERS = (
+    ("except",), ("excluding",), ("exclude",), ("other", "than"),
+    ("not", "in"), ("not", "from"), ("without",),
+    ("ke", "alawa"), ("ko", "chhodkar"), ("chhod", "ke"), ("bina",),
+    ("shivay",), ("vyatirikt",),
+    ("शिवाय",), ("व्यतिरिक्त",), ("सोडून",), ("वगळता",),
+)
+_PLACE_STOP = {"and", "or", "aur", "या", "किंवा", ",", "plus", "with"}
+_PLACE_SUFFIX_WORDS = {"city", "town", "district", "taluka", "village", "शहर", "गाव"}
+
+
+def _extract_negation(query: str) -> tuple[str, list[dict]]:
+    tokens = words(query)
+    clauses: list[dict] = []
+    while True:
+        hit = None
+        compound_place: list[str] = []
+        for trigger in NEGATION_TRIGGERS:
+            n = len(trigger)
+            for i in range(len(tokens) - n + 1):
+                if tuple(tokens[i:i + n]) == trigger:
+                    hit = (i, i + n)
+                    break
+            if hit:
+                break
+            # Compound form: single token ending with a 1-word trigger, e.g. पुण्याशिवाय = पुण्या + शिवाय.
+            if n == 1:
+                for i, tok in enumerate(tokens):
+                    stem = tok[:-len(trigger[0])] if tok.endswith(trigger[0]) else ""
+                    if stem and len(stem) >= 2:
+                        hit = (i, i + 1)
+                        compound_place = [stem]
+                        break
+            if hit:
+                break
+        if not hit:
+            break
+        i, j = hit
+        place: list[str] = list(compound_place)
+        while not place and j < len(tokens) and len(place) < 3 and tokens[j] not in _PLACE_STOP:
+            place.append(tokens[j])
+            j += 1
+        while len(place) > 1 and place[-1] in _PLACE_SUFFIX_WORDS:
+            place.pop()
+        if not place:
+            break
+        variants = list(dict.fromkeys([" ".join(place), *place]))
+        shoulds: list[dict] = []
+        for field in PLACE_NAME_FIELDS:
+            for v in variants:
+                shoulds.append({"term": {field: {"value": v, "case_insensitive": True}}})
+        for field in PLACE_ALIAS_FIELDS:
+            for t in place:
+                shoulds.append({"wildcard": {field: f"*{t.lower()}*"}})
+        clauses.append({"bool": {"must_not": [{"bool": {"should": shoulds, "minimum_should_match": 1}}]}})
+        tokens = tokens[:i] + tokens[j:]
+    if not clauses:
+        return query, clauses  # untouched: never rewrite non-negation queries (serials etc.)
+    return " ".join(tokens), clauses
+
+
 def extract_constraints(query: str) -> tuple[str, list[dict]]:
-    """Use only explicitly labeled fields whose meaning matches the index."""
+    """Extract structured constraints: place negation, labeled ranges, and bare
+    unit/scale ranges (sqft, lakh/crore) whose unit identifies the field."""
+    query, clauses = _extract_negation(query)
     tokens = set(words(query))
     if (NEGATION | {"or", "किंवा", "या"}).intersection(tokens):
-        return query, []
-    clauses = []
+        return query, clauses
     operators = {"under": "lt", "below": "lt", "over": "gt", "above": "gt",
-                 "at most": "lte", "at least": "gte"}
+                 "at most": "lte", "at least": "gte",
+                 "se kam": "lte", "kam": "lte", "neeche": "lte", "se neeche": "lte",
+                 "se zyada": "gte", "zyada": "gte", "upar": "gte", "se upar": "gte"}
 
     def remove(pattern: re.Pattern, between: re.Pattern, field: str) -> None:
         nonlocal query
@@ -280,9 +383,57 @@ def extract_constraints(query: str) -> tuple[str, list[dict]]:
         clauses.append(clause)
         query = query[:match.start()] + " " + query[match.end():]
 
+    def bare_area() -> None:
+        nonlocal query
+        for _ in range(2):  # allow e.g. "over 500 and under 1000 sqft"
+            m = SQUARE_FEET_BARE.search(query)
+            postfix = False
+            if not m:
+                m = AREA_POSTFIX.search(query)
+                postfix = bool(m)
+            if not m:
+                return
+            if postfix:
+                value = float(m[1].replace(",", ""))
+                unit = m[2].lower()
+                op = operators[re.sub(r"\s+", " ", m[3].lower())]
+            else:
+                op = operators[re.sub(r"\s+", " ", m[1].lower())]
+                value = float(m[2].replace(",", ""))
+                unit = m[3].lower()
+            if "ft" not in unit and "feet" not in unit:  # square-metre unit -> convert to sq ft
+                value *= 10.7639
+            if not 0 < value < 1e12:
+                return
+            clauses.append({"range": {"area_sq_feet": {op: value}}})
+            query = query[:m.start()] + " " + query[m.end():]
+
+    def bare_market() -> None:
+        nonlocal query
+        for _ in range(2):  # allow e.g. "over 10 lakh and under 50 lakh"
+            m = MARKET_BARE.search(query)
+            postfix = False
+            if not m:
+                m = MARKET_POSTFIX.search(query)
+                postfix = bool(m)
+            if not m:
+                return
+            if postfix:
+                op = operators[re.sub(r"\s+", " ", m[3].lower())]
+                value = _market_amount(m[1], m[2])
+            else:
+                op = operators[re.sub(r"\s+", " ", m[1].lower())]
+                value = _market_amount(m[3], m[4])
+            if not 0 < value < 1e15:
+                return
+            clauses.append({"range": {"market_value": {op: value}}})
+            query = query[:m.start()] + " " + query[m.end():]
+
     remove(MARKET_VALUE, MARKET_VALUE_BETWEEN, "market_value")
     remove(SQUARE_FEET, AREA_BETWEEN, "area_sq_feet")
     remove(REGISTERED_YEAR, YEAR_BETWEEN, "year")
+    bare_area()
+    bare_market()
     if clauses:
         query = re.sub(r"^[\s,]*(?:and\b[\s,]*)+|(?:\band[\s,.]*)+$", "", query, flags=re.I)
         if not (set(words(query)) - FILLER - {"me", "please", "all", "list"}):
@@ -325,8 +476,12 @@ def evidence(query: str, source: dict, matches: dict[str, tuple[str, ...]], *,
 
     unmatched = meaningful - covered
     specified = meaningful - BROAD
-    # Two unknown terms can otherwise overwhelm a single generic category match.
+    # Specific (non-generic) tokens are the evidence that matters: if every specified
+    # token is covered, missing generic category words don't block the hit. The older
+    # >=2-specified + 75% rule remains as an alternative path.
     strong = bool(meaningful and (not unmatched or (
         len(covered & specified) >= 2 and len(covered) / len(meaningful) >= 0.75
+    ) or (
+        bool(specified) and len(covered & specified) >= 1 and not (specified - covered)
     )))
     return strong, len(covered & specified), len(unmatched)

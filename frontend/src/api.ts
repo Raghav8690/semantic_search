@@ -51,6 +51,28 @@ export async function search(
   return res.json();
 }
 
+export interface RefreshIntervalState {
+  index: string;
+  refresh_interval: string;
+  enabled: boolean;
+}
+
+export async function getRefreshInterval(): Promise<RefreshIntervalState> {
+  const res = await fetch("/api/refresh-interval");
+  if (!res.ok) throw new Error("refresh-interval fetch failed");
+  return res.json();
+}
+
+export async function setRefreshInterval(enabled: boolean): Promise<RefreshIntervalState> {
+  const res = await fetch("/api/refresh-interval", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw new Error("refresh-interval update failed");
+  return res.json();
+}
+
 export async function health(): Promise<{ elasticsearch: boolean; doc_count: number | null; index: string }> {
   const res = await fetch("/api/health");
   if (!res.ok) throw new Error("health failed");
