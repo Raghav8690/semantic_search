@@ -23,12 +23,17 @@ from export import get_client  # noqa: E402
 from pipeline.embedder import E5Embedder  # noqa: E402
 from pipeline.search_document import normalized_identifier, normalized_text  # noqa: E402
 from backend.query_intent import (  # noqa: E402
-    NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, concepts, correct_property_spelling,
+    FILLER, NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, concepts, correct_property_spelling,
     evidence, explicit_identifier, extract_constraints, place_suffix, place_words,
     property_intent, semantic_query, words,
 )
 
 INDEX = os.getenv("SEMANTIC_INDEX", "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20")
+# Named index profiles for the UI scope selector (rv | maharashtra | both).
+PROFILES = {
+    "rv": os.getenv("RV_INDEX", "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20"),
+    "maharashtra": os.getenv("MAHA_INDEX", "maharashtra_rera_index"),
+}
 WINDOW = 50
 KNN_K = 50
 NUM_CANDIDATES = 150
@@ -126,9 +131,9 @@ class SearchService:
         return clauses
 
     # -- branches -------------------------------------------------------------
-    def _search_index(self, body: dict) -> dict:
+    def _search_index(self, body: dict, index: str | None = None) -> dict:
         response = self.client.search(
-            index=INDEX,
+            index=index or INDEX,
             body={**body, "timeout": SEARCH_TIMEOUT},
             allow_partial_search_results=False,
         )
@@ -136,7 +141,8 @@ class SearchService:
             raise SearchUnavailable("Elasticsearch timed out or returned incomplete results")
         return response
 
-    def _lexical(self, q: str, filters: dict, facets: bool = False, *, fuzzy_place: str | None = None) -> dict:
+    def _lexical(self, q: str, filters: dict, facets: bool = False, *, fuzzy_place: str | None = None,
+                 index: str | None = None) -> dict:
         matches = concepts(q)
         text_fields = ["property_description^3", "property_description_native^3",
                        "search_text", "district_aliases^2", "taluka_aliases^2", "village_aliases^2",
@@ -144,7 +150,10 @@ class SearchService:
                        "village", "taluka", "district_name",
                        "buyer_name_aliases^5", "seller_name_aliases^5",
                        "buyer_name_text^5", "seller_name_text^5", "building_name^4",
-                       "serials^3", "doc_no^3", "survey_no^2", "pincode^2"]
+                       "serials^3", "doc_no^3", "survey_no^2", "pincode^2",
+                       # Maharashtra RERA index fields (absent fields simply don't match)
+                       "project_name^5", "promoter_name^5", "building_names^3",
+                       "district^2", "city^2", "amenities^2", "unit_types^2", "professionals^2"]
         phrase_fields = ["buyer_name_aliases^5", "seller_name_aliases^5", "buyer_name_text^4",
                          "seller_name_text^4", "building_name^4", "property_description^2",
                          "property_description_native^2", *PLACE_FIELDS]
@@ -167,6 +176,9 @@ class SearchService:
             should.extend(exact_term(field, q, 12) for field in (
                 "buyer_name_aliases.exact", "seller_name_aliases.exact", "buyer_names",
                 "seller_names", "building_name.exact", "building_name.keyword", *EXACT_PLACE_FIELDS,
+                # Maharashtra RERA exact fields (registration id, project/promoter names)
+                "project_reg_id", "project_name.keyword", "promoter_name.keyword",
+                "building_names", "amenities", "unit_types", "partner_names", "professionals",
             ))
         for label, aliases in matches.items():
             should.append({"dis_max": {"queries": [
@@ -189,18 +201,18 @@ class SearchService:
                 f: {"terms": {"field": f, "size": 10}}
                 for f in ("property_type", "property_category", "district_name")
             }
-        return self._search_index(body)
+        return self._search_index(body, index)
 
-    def _knn(self, qvec: list[float], filters: dict) -> dict:
+    def _knn(self, qvec: list[float], filters: dict, index: str | None = None) -> dict:
         knn = {"field": "combined_vector", "query_vector": qvec, "k": KNN_K, "num_candidates": NUM_CANDIDATES}
         clauses = self._filter_clause(filters)
         if clauses:
             knn["filter"] = {"bool": {"filter": clauses}}
         return self._search_index({
             "size": WINDOW, "track_total_hits": False, "_source": self._source_excludes, "knn": knn,
-        })
+        }, index)
 
-    def _exact(self, field: str, value: str, kind: str, filters: dict) -> dict:
+    def _exact(self, field: str, value: str, kind: str, filters: dict, index: str | None = None) -> dict:
         if kind == "pan_buyer":
             terms = [exact_term("buyer_pan", value), exact_term("seller_pan", value)]
         elif kind == "partial_id":
@@ -216,9 +228,10 @@ class SearchService:
                 terms.append({"prefix": {"id": {"value": value, "boost": 0.1}}})
         else:
             terms = [exact_term(field, value)]
-        return self._lookup(terms, filters)
+        return self._lookup(terms, filters, index=index)
 
-    def _lookup(self, terms: list[dict], filters: dict, location: str | None = None) -> dict:
+    def _lookup(self, terms: list[dict], filters: dict, location: str | None = None,
+                index: str | None = None) -> dict:
         clauses = self._filter_clause(filters)
         if location:
             clauses.append({"bool": {"should": [
@@ -228,7 +241,7 @@ class SearchService:
         query = {"bool": {"should": terms, "minimum_should_match": 1, "filter": clauses}}
         return self._search_index({
             "size": WINDOW, "track_total_hits": False, "_source": self._source_excludes, "query": query,
-        })
+        }, index)
 
     # -- fusion (guide §5: RRF, never sum uncalibrated scores) ---------------
     @staticmethod
@@ -247,10 +260,15 @@ class SearchService:
             e["rrf"] += 1.0 / (constant + rank)
         return sorted(merged.values(), key=lambda e: (-e["rrf"], e["_id"]))
 
-    # -- main entry -------------------------------------------------------------
-    def search(self, q: str, mode: str = "auto", filters: dict | None = None,
-               size: int = 10, offset: int = 0, facets: bool = False) -> dict:
-        filters = filters or {}
+    # -- per-index core (one profile) ------------------------------------------
+    def _search_one(self, profile: str, q: str, mode: str = "auto", filters: dict | None = None,
+                    facets: bool = False):
+        """Run the full routing pipeline against ONE profile index.
+
+        Returns (fused_hits, route, degraded, timings, facet_data, is_exact).
+        """
+        index_name = PROFILES[profile]
+        filters = dict(filters or {})
         t_start = time.time()
         timings: dict = {}
         original_q = q
@@ -266,9 +284,7 @@ class SearchService:
         is_property = property_intent(q, matches)
         short_number = bool(BARE_NUMBER.fullmatch(normalized_identifier(q)))
         if len(q) < 2 and not (constraints or (mode == "auto" and short_number and filters)):
-            return {"query": original_q, "mode_requested": mode, "effective_route": "quality_gate:too_short",
-                    "degraded": False, "partial": False, "took_ms": 0, "timings": {},
-                    "total_in_window": 0, "offset": offset, "size": size, "hits": []}
+            return [], "quality_gate:too_short", False, {}, None, False
         degraded = False
         route = None
         lex_hits, knn_hits, exact_hits = [], [], []
@@ -282,7 +298,7 @@ class SearchService:
 
         def run_lexical(*, include_facets: bool = False):
             t0 = time.time()
-            r = self._lexical(q, filters, facets=include_facets, fuzzy_place=fuzzy_place)
+            r = self._lexical(q, filters, facets=include_facets, fuzzy_place=fuzzy_place, index=index_name)
             timings["bm25_ms"] = timings.get("bm25_ms", 0) + round((time.time() - t0) * 1000)
             return r
 
@@ -294,7 +310,7 @@ class SearchService:
                 vec = self.embedder.embed(semantic_query(q, matches) if mode == "auto" else q)
                 timings["embed_ms"] = round((time.time() - t0) * 1000)
                 t1 = time.time()
-                r = self._knn(vec, filters)
+                r = self._knn(vec, filters, index=index_name)
                 timings["knn_ms"] = round((time.time() - t1) * 1000)
                 return r["hits"]["hits"], True
             except Exception:
@@ -335,13 +351,13 @@ class SearchService:
                 route = "exact:structured_identifier"
                 t0 = time.time()
                 exact_hits = self._lookup([exact_term(field, value) for field in fields],
-                                          filters, location)["hits"]["hits"]
+                                          filters, location, index=index_name)["hits"]["hits"]
                 timings["exact_ms"] = round((time.time() - t0) * 1000)
             elif exact_info:
                 field, value, kind = exact_info
                 route = f"exact:{kind}"
                 t0 = time.time()
-                exact_hits = self._exact(field, value, kind, filters)["hits"]["hits"]
+                exact_hits = self._exact(field, value, kind, filters, index=index_name)["hits"]["hits"]
                 timings["exact_ms"] = round((time.time() - t0) * 1000)
                 if not exact_hits and kind not in ("serial", "number", "document_id", "pan_buyer"):
                     route = "auto:lexical_fallback_after_exact_miss"
@@ -381,7 +397,10 @@ class SearchService:
             fused = [{"_id": h["_id"], "_source": h.get("_source", {}), "bm25_rank": i + 1,
                       "knn_rank": None, "knn_score": None, "rrf": None} for i, h in enumerate(lex_hits)]
 
-        if mode == "auto" and q and fused and not exact_hits:
+        # Queries that are all filler after constraint extraction (e.g. "all projects"
+        # left over from "all projects except pune") carry their meaning in the filters;
+        # token evidence has nothing to check, so the gate must not empty them.
+        if mode == "auto" and q and fused and not exact_hits and (set(words(q)) - FILLER):
             accepted = []
             negated = bool(NEGATION.intersection(words(q)))
             if fuzzy_place and any(fuzzy_place in place_words(hit["_source"]) for hit in fused):
@@ -413,49 +432,124 @@ class SearchService:
                 route += "+quality_gate:empty"
             fused = accepted
 
-        page = fused[offset:offset + size]
+        return fused, route, degraded, timings, facet_data, bool(exact_hits)
+
+    # -- public entry: single-profile or cross-index (both) search -------------
+    def search(self, q: str, mode: str = "auto", filters: dict | None = None,
+               size: int = 10, offset: int = 0, facets: bool = False,
+               index_scope: str = "both") -> dict:
+        t_start = time.time()
+        scopes = ["rv", "maharashtra"] if index_scope == "both" else [index_scope]
+        if len(scopes) == 1:
+            fused, route, degraded, timings, facet_data, _exact = self._search_one(
+                scopes[0], q, mode=mode, filters=filters, facets=facets)
+            facet_data = self._merge_facets([facet_data])
+            for h in fused:
+                h["source_index"] = scopes[0]
+            merged = fused
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                parts = list(ex.map(
+                    lambda p: (p,) + self._search_one(p, q, mode=mode, filters=dict(filters or {}), facets=facets),
+                    scopes,
+                ))
+            route = "both(" + ",".join(p[2] or "?" for p in parts) + ")"
+            degraded = any(p[3] for p in parts)
+            timings = {f"{p[0]}.{k}": v for p in parts for k, v in p[4].items()}
+            facet_data = self._merge_facets([p[5] for p in parts])
+            for p in parts:
+                for h in p[1]:
+                    h["source_index"] = p[0]
+            exact_parts = [p for p in parts if p[6] and p[1]]
+            if exact_parts:
+                merged = [h for p in exact_parts for h in p[1]]
+            else:
+                constant = AUTO_RRF_CONSTANT if mode == "auto" else RRF_CONSTANT
+                by_key: dict[tuple, dict] = {}
+                for p in parts:
+                    for rank, h in enumerate(p[1], start=1):
+                        e = by_key.setdefault((p[0], h["_id"]), {**h, "cross_rrf": 0.0})
+                        e["cross_rrf"] += 1.0 / (constant + rank)
+                merged = sorted(by_key.values(),
+                                key=lambda e: (-e["cross_rrf"], e["source_index"], e["_id"]))
+                for h in merged:
+                    h["rrf"] = h["cross_rrf"]
+
         result = {
-            "query": original_q,
+            "query": q,
             "mode_requested": mode,
+            "index_scope": index_scope,
             "effective_route": route,
             "degraded": degraded,
             "partial": False,
             "took_ms": round((time.time() - t_start) * 1000),
             "timings": timings,
-            "total_in_window": len(fused),
+            "total_in_window": len(merged),
             "offset": offset,
             "size": size,
-            "hits": page,
+            "hits": merged[offset:offset + size],
         }
         if facets and facet_data:
-            result["facets"] = {
-                name: [{"key": b["key"], "count": b["doc_count"]} for b in agg.get("buckets", [])]
-                for name, agg in facet_data.items()
-            }
+            result["facets"] = facet_data
         return result
 
+    @staticmethod
+    def _merge_facets(facet_datas: list) -> dict | None:
+        merged: dict[str, dict[str, int]] = {}
+        for fd in facet_datas:
+            if not fd:
+                continue
+            for name, agg in fd.items():
+                bucket_map = merged.setdefault(name, {})
+                for b in agg.get("buckets", []):
+                    bucket_map[b["key"]] = bucket_map.get(b["key"], 0) + b["doc_count"]
+        if not merged:
+            return None
+        return {
+            name: [{"key": k, "count": c} for k, c in sorted(counts.items(), key=lambda kv: -kv[1])[:10]]
+            for name, counts in merged.items()
+        }
+
     # -- refresh_interval control (testing-prototype load management) -------
-    def get_refresh_interval(self) -> dict:
+    def _refresh_of(self, index_name: str) -> dict:
         try:
-            body = getattr(self.client.indices.get_settings(index=INDEX), "body", {})
-            value = body[INDEX]["settings"]["index"].get("refresh_interval", "1s")
+            body = getattr(self.client.indices.get_settings(index=index_name), "body", {})
+            value = body[index_name]["settings"]["index"].get("refresh_interval", "1s")
         except Exception:
             value = "1s"
-        return {"index": INDEX, "refresh_interval": value, "enabled": value not in ("-1", "-1s")}
+        return {"index": index_name, "refresh_interval": value, "enabled": value not in ("-1", "-1s")}
+
+    def get_refresh_interval(self) -> dict:
+        indexes = {name: self._refresh_of(idx) for name, idx in PROFILES.items()}
+        primary = indexes.get("maharashtra") or next(iter(indexes.values()))
+        return {"index": primary["index"], "refresh_interval": primary["refresh_interval"],
+                "enabled": all(v["enabled"] for v in indexes.values()), "indexes": indexes}
 
     def set_refresh_interval(self, enabled: bool) -> dict:
-        self.client.indices.put_settings(index=INDEX, settings={"refresh_interval": "1s" if enabled else "-1"})
+        # Startup sets 1s / shutdown sets -1 on BOTH profile indexes.
+        for idx in PROFILES.values():
+            try:
+                self.client.indices.put_settings(
+                    index=idx, settings={"refresh_interval": "1s" if enabled else "-1"})
+            except Exception:
+                pass
         return self.get_refresh_interval()
 
     def health(self) -> dict:
         ok = False
-        count = None
-        try:
-            count = self.client.count(index=INDEX)["count"]
-            ok = True
-        except NotFoundError:
-            ok = True
-        except Exception:
-            pass
-        return {"elasticsearch": ok, "index": INDEX, "doc_count": count,
+        counts: dict[str, int | None] = {}
+        for name, idx in PROFILES.items():
+            try:
+                counts[name] = self.client.count(index=idx)["count"]
+                ok = True
+            except NotFoundError:
+                counts[name] = None
+                ok = True
+            except Exception:
+                counts[name] = None
+        primary = counts.get("maharashtra")
+        return {"elasticsearch": ok, "index": PROFILES["maharashtra"], "doc_count": primary,
+                "indexes": {n: {"index": i, "doc_count": counts.get(n)} for n, i in PROFILES.items()},
                 "embedder_loaded": self.embedder.loaded, "model": "intfloat/multilingual-e5-base (onnx int8, cpu)"}

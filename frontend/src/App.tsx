@@ -3,7 +3,7 @@ import {
   AlertTriangle, ArrowRight, Building2, Calendar, ChevronLeft, ChevronRight, IndianRupee,
   MapPin, Pause, Play, Search, Sparkles, User, X, Zap,
 } from "lucide-react";
-import { getRefreshInterval, health, search, setRefreshInterval, type Hit, type SearchFilters, type SearchResponse } from "./api";
+import { getRefreshInterval, health, search, setRefreshInterval, type Hit, type IndexScope, type SearchFilters, type SearchResponse } from "./api";
 import LiveSearchTest from "./LiveSearchTest";
 
 const MODES = [
@@ -31,6 +31,7 @@ const inr = (v: unknown) =>
 export default function App() {
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<string>("auto");
+  const [scope, setScope] = useState<IndexScope>("both");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SearchResponse | null>(null);
@@ -90,7 +91,7 @@ export default function App() {
     searchInFlight.current = true;
     setLoading(true); setError(null); setSelected(null);
     try {
-      const response = await search(text, mode, offset, filters(), { facets: includeFacets });
+      const response = await search(text, mode, offset, filters(), { facets: includeFacets, indexScope: scope });
       setResult(response);
       if (includeFacets) setFacetOptions(response.facets);
     } catch (error) {
@@ -171,6 +172,17 @@ export default function App() {
               </button>
             ))}
           </div>
+          <select
+            aria-label="Index scope"
+            value={scope}
+            onChange={(e) => setScope(e.target.value as IndexScope)}
+            className="rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-medium text-slate-700"
+            title="Choose which index(es) to search"
+          >
+            <option value="both">Both indexes</option>
+            <option value="rv">RV Transactions</option>
+            <option value="maharashtra">Maharashtra RERA</option>
+          </select>
           <button type="submit" disabled={loading || !q.trim()} className="rounded-xl bg-indigo-600 px-6 py-2.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-50">
             {loading ? "Searching…" : "Search"}
           </button>
@@ -323,19 +335,27 @@ function HitCard({ hit, rank, onOpen }: { hit: Hit; rank: number; onOpen: () => 
   const seller = names(s.seller_names);
   const buyer = names(s.buyer_names);
   const price = inr(s.market_value);
-  const chips = [s.village, s.taluka, s.district_name, s.pincode].filter(Boolean).map(String);
+  const chips = [s.village, s.taluka, s.city, s.district_name, s.district, s.pincode].filter(Boolean).map(String);
+  const isMaha = hit.source_index === "maharashtra" || !!s.project_name;
+  const title = s.project_name ? String(s.project_name) : String(s.property_type ?? "Property");
   return (
     <article onClick={onOpen} className="cursor-pointer rounded-2xl bg-white p-4 shadow-sm transition hover:shadow-md">
       <div className="flex flex-wrap items-start gap-2">
         <span className="mt-0.5 rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">{rank}</span>
+        <span className={`mt-0.5 rounded-md px-2 py-0.5 text-xs font-semibold text-white ${isMaha ? "bg-teal-600" : "bg-indigo-600"}`}>
+          {isMaha ? "RERA" : "RV"}
+        </span>
         <div className="min-w-0 flex-1">
           <h3 className="font-semibold text-slate-900">
-            {String(s.property_type ?? "Property")}
+            {title}
+            {s.property_type && s.project_name ? <span className="ml-2 text-sm font-normal text-slate-500">{String(s.property_type)}</span> : null}
             {s.property_category ? <span className="ml-2 text-sm font-normal text-slate-500">{String(s.property_category).replaceAll("_", " ")}</span> : null}
             {s.building_name ? <span className="ml-2 text-sm font-normal text-indigo-700">{String(s.building_name)}</span> : null}
           </h3>
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-600">
-            {seller[0] && <span className="flex items-center gap-1"><User className="h-3.5 w-3.5 text-slate-400" />{seller[0]}<ArrowRight className="h-3.5 w-3.5 text-slate-300" />{buyer[0] ?? "—"}</span>}
+            {s.project_name && s.promoter_name
+              ? <span className="flex items-center gap-1"><Building2 className="h-3.5 w-3.5 text-slate-400" />{String(s.promoter_name)}</span>
+              : seller[0] ? <span className="flex items-center gap-1"><User className="h-3.5 w-3.5 text-slate-400" />{seller[0]}<ArrowRight className="h-3.5 w-3.5 text-slate-300" />{buyer[0] ?? "—"}</span> : null}
             {price && <span className="flex items-center gap-1 font-medium text-emerald-700"><IndianRupee className="h-3.5 w-3.5" />{price.slice(1)}</span>}
             {s.doc_date ? <span className="flex items-center gap-1"><Calendar className="h-3.5 w-3.5 text-slate-400" />{String(s.doc_date)}</span> : null}
           </div>
@@ -350,6 +370,8 @@ function HitCard({ hit, rank, onOpen }: { hit: Hit; rank: number; onOpen: () => 
             ))}
             {s.survey_no ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Survey {String(s.survey_no)}</span> : null}
             {s.serials ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Serial {String(s.serials)}</span> : null}
+            {s.project_reg_id ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Reg {String(s.project_reg_id)}</span> : null}
+            {s.project_status ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{String(s.project_status)}</span> : null}
           </div>
         </div>
         <div className="text-right text-xs text-slate-500">
@@ -365,7 +387,10 @@ function HitCard({ hit, rank, onOpen }: { hit: Hit; rank: number; onOpen: () => 
 function DetailDrawer({ hit, onClose }: { hit: Hit; onClose: () => void }) {
   const s = hit._source;
   const rows: [string, unknown][] = [
-    ["Document ID (internal)", hit._id],
+    ["Document ID (internal)", hit._id], ["Source index", hit.source_index],
+    ["Project", s.project_name], ["Promoter", s.promoter_name], ["Project type", s.project_type],
+    ["Project status", s.project_status], ["Reg ID", s.project_reg_id],
+    ["Start / End", [s.start_date, s.end_date].filter(Boolean).join(" → ") || undefined],
     ["Record ID", s.id], ["Serial", s.serials], ["Doc No / Year", [s.doc_no, s.year].filter(Boolean).join(" / ")],
     ["SRO", [s.sro_name, s.sro_code].filter(Boolean).join(" ")],
     ["Date", s.doc_date], ["Type", s.property_type], ["Category", s.property_category],

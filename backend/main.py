@@ -56,6 +56,7 @@ async def search_unavailable(request, exc):
 class SearchRequest(BaseModel):
     q: str = Field(min_length=1, max_length=500)
     mode: str = Field(default="auto", pattern="^(auto|keyword|hybrid|semantic)$")
+    index_scope: str = Field(default="both", pattern="^(rv|maharashtra|both)$")
     size: int = Field(default=10, ge=1, le=50)
     offset: int = Field(default=0, ge=0, le=500)
     facets: bool = False
@@ -94,15 +95,18 @@ def search(req: SearchRequest):
     filters = {k: v for k, v in req.model_dump().items()
                if k in ("property_type", "property_category", "district_name", "taluka", "village",
                         "pincode", "year", "min_market_value", "max_market_value") and v not in (None, [])}
-    return service.search(req.q, mode=req.mode, filters=filters, size=req.size, offset=req.offset, facets=req.facets)
+    return service.search(req.q, mode=req.mode, filters=filters, size=req.size, offset=req.offset,
+                          facets=req.facets, index_scope=req.index_scope)
 
 
 @app.get("/api/search")
 def search_get(
     q: str = Query(min_length=1, max_length=500),
     mode: str = Query(default="auto"),
+    index_scope: str = Query(default="both"),
     size: int = Query(default=10, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
 ):
     return service.search(q, mode=mode if mode in ("auto", "keyword", "hybrid", "semantic") else "auto",
+                          index_scope=index_scope if index_scope in ("rv", "maharashtra", "both") else "both",
                           size=size, offset=offset)

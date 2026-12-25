@@ -1,5 +1,6 @@
 export interface Hit {
   _id: string;
+  source_index?: string;
   _source: Record<string, unknown>;
   bm25_rank: number | null;
   knn_rank: number | null;
@@ -7,9 +8,12 @@ export interface Hit {
   rrf: number | null;
 }
 
+export type IndexScope = "rv" | "maharashtra" | "both";
+
 export interface SearchResponse {
   query: string;
   mode_requested: string;
+  index_scope?: IndexScope;
   effective_route: string;
   degraded: boolean;
   took_ms: number;
@@ -38,13 +42,18 @@ export async function search(
   mode: string,
   offset: number,
   filters: SearchFilters,
-  options: { signal?: AbortSignal; facets?: boolean } = {},
+  options: { signal?: AbortSignal; facets?: boolean; indexScope?: IndexScope } = {},
 ): Promise<SearchResponse> {
   const res = await fetch("/api/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal: options.signal,
-    body: JSON.stringify({ q, mode, size: 10, offset, facets: options.facets ?? false, ...filters }),
+    body: JSON.stringify({
+      q, mode, size: 10, offset,
+      facets: options.facets ?? false,
+      index_scope: options.indexScope ?? "both",
+      ...filters,
+    }),
   });
   if (res.status === 503) throw new Error("Search temporarily unavailable. Try again shortly.");
   if (!res.ok) throw new Error(`Search failed (${res.status})`);

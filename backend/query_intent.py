@@ -57,7 +57,7 @@ ALIASES = {
 }
 FILLER = set(
     "a an the for in at near is of to on from with and or are this that show find "
-    "property properties transaction transactions available space private access facility has having "
+    "property properties project projects transaction transactions available space private access facility has having all "
     # Generic Hinglish / Marathi-latin function words (not query-specific):
     "ki ke ka liye hai hain mein mujhe chahiye bhi aur ko se ne yeh woh kya bohot bahut "
     "accha achi koi madhil madhye aahe ahe mala mhanje hyat hyala tyat "
@@ -184,7 +184,7 @@ SPELLABLE_ALIASES = frozenset(
 SPELLING_TOKEN = re.compile(r"(?<![\w/-])[A-Za-z]{4,}(?![\w/-])")
 PLACE_PREPOSITION = re.compile(r"\b(?:in|at|near)\s*$", re.I)
 PLACE_SUFFIX = re.compile(r"\b(?:in|at|near)\s+([a-z]{4,})[.,!?]?$", re.I | re.ASCII)
-PLACE_NAME_FIELDS = ("district_name", "taluka", "village")
+PLACE_NAME_FIELDS = ("district_name", "district", "city", "taluka", "village")
 PLACE_ALIAS_FIELDS = ("district_aliases", "taluka_aliases", "village_aliases")
 PERSON_BUILDING_FIELDS = (
     "buyer_name_text", "seller_name_text", "buyer_name_aliases", "seller_name_aliases", "building_name",
@@ -448,6 +448,8 @@ def evidence(query: str, source: dict, matches: dict[str, tuple[str, ...]], *,
     source_tokens = words(" ".join(str(source.get(field, "")) for field in (
         "property_description", "property_description_native", "search_text", "property_category",
         *PERSON_BUILDING_FIELDS, *PLACE_NAME_FIELDS, *PLACE_ALIAS_FIELDS, "bedrooms",
+        # Identifier fields: an exact ID hit is evidence even if the ID is not in prose text.
+        "project_reg_id", "serials", "doc_no", "survey_no", "pincode", "certificate_id", "project_id_num",
     )))
     source_words = set(source_tokens)
     covered = meaningful & source_words
