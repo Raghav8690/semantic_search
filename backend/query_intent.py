@@ -50,13 +50,15 @@ ALIASES = {
     "for rent": ("rent", "rental", "for rent", "भाड्याने", "भाड्यासाठी", "किरायावर", "किराया",
                  "किराये पर", "भाड़े पर", "किरायाने"),
     "for sale": ("for sale", "विक्रीसाठी", "विक्रीस", "बिक्री के लिए", "बेचने के लिए"),
+    "swimming pool": ("swimming pool", "swimmingpool"),
+    "others type": ("others", "other type", "other"),
     "lift elevator": ("lift", "elevator", "लिफ्ट"),
     "road access": ("approach road", "road access", "access to a road", "रस्त्याची सोय", "सड़क की सुविधा"),
     "plot": ("plot", "land plot", "भूखंड", "प्लॉट"),
     "house": ("house", "घर", "मकान"),
 }
 FILLER = set(
-    "a an the for in at near is of to on from with and or are this that show find "
+    "a an the for in at near is of to on from with and or are this that show find what use paas looking want suitable ideal "
     "property properties project projects transaction transactions available space private access facility has having all "
     # Generic Hinglish / Marathi-latin function words (not query-specific):
     "ki ke ka liye hai hain mein mujhe chahiye bhi aur ko se ne yeh woh kya bohot bahut "
@@ -68,7 +70,10 @@ BROAD = {"property", "flat", "house", "plot", "land", "sale", "apartment", "farm
          # Generic descriptive/intent words in EN/Hinglish/Marathi/Hindi: these may be
          # absent verbatim from a relevant doc and must not count as evidence "missing".
          "residential", "commercial", "village", "rent", "rental", "cheap", "sasta", "buy",
-         "kharidna", "lena", "new", "big", "small",
+         "kharidna", "lena", "new", "big", "small", "housing",
+         "parcel", "purchase", "mixed", "development", "price", "range", "cost", "rate",
+         "other", "others", "home", "title",
+         "makan", "bikri", "jagah", "zameen", "kharidni",
          "घर", "जमीन", "मालमत्ता", "प्लॉट", "भूखंड", "शेतजमीन", "सदनिका", "खरेदी", "विक्री", "भाड्याने"}
 NEGATION = {"not", "no", "without", "except", "नाही", "बिना", "नहीं", "विना"}
 # Accept standard and Indian digit grouping. Treat an unqualified first amount
@@ -88,6 +93,10 @@ MARKET_BARE = re.compile(
 # Hinglish postfix comparatives: "1000 sqft se kam", "50 lakh se zyada" (operator after value).
 AREA_POSTFIX = re.compile(rf"\b({NUMBER})\s*({SQ_FT})\s+(se\s+kam|se\s+zyada|se\s+neeche|se\s+upar|kam|zyada)\b", re.I)
 MARKET_POSTFIX = re.compile(rf"\b({NUMBER})\s*({SCALE}|k|thousand|million)s?\s+(se\s+kam|se\s+zyada|kam|zyada)\b", re.I)
+MARKET_BARE_BETWEEN = re.compile(
+    rf"\bbetween\s+{CURRENCY}({NUMBER})(?:\s*({SCALE}))?\s+and\s+{CURRENCY}({NUMBER})(?:\s*({SCALE}))?"
+    rf"(?!\w|,\s*\d|\.\d|\s*[%$€£])", re.I,
+)
 MARKET_END = (
     rf"(?!\w|,\s*\d|\.\d|\s*(?:,\s*)?(?:{SCALE}|lkh|cr|k|thousand|million|billion|"
     rf"usd|eur|dollars?|{SQ_FT})\b|\s*[%$€£])"
@@ -104,7 +113,7 @@ SQUARE_FEET = re.compile(
 )
 AREA_BETWEEN = re.compile(
     rf"\b(?:total )?area\s+between\s+({NUMBER})(?:\s*{SQ_FT})?"
-    rf"\s+and\s+({NUMBER})\s*{SQ_FT}(?!\w)",
+    rf"\s+and\s+({NUMBER})\s*({SQ_FT})(?!\w)",
     re.I,
 )
 YEAR_NUMBER = r"(19\d{2}|20\d{2})"
@@ -257,6 +266,11 @@ def property_intent(query: str, matches: dict[str, tuple[str, ...]]) -> bool:
 def explicit_identifier(query: str):
     if not (match := IDENTIFIER.fullmatch(normalized_text(query))):
         return None
+    # Reject hyphenated phrases misread as identifiers ("PLOT-4-SALE-YAWAL"):
+    # real identifier segments after the first are numeric/short codes, not words.
+    segments = [s for s in re.split(r"[\s_./-]+", match["value"]) if s]
+    if any(seg.isalpha() and len(seg) >= 3 for seg in segments[1:]):
+        return None
     label = match["label"].casefold()
     return (IDENTIFIER_FIELDS[LABELS.get(label, label)],
             normalized_identifier(match["value"]), match["location"])
@@ -369,6 +383,12 @@ def extract_constraints(query: str) -> tuple[str, list[dict]]:
                 else:
                     lower = float(match[1].replace(",", ""))
                     upper = float(match[2].replace(",", ""))
+                    if field == "area_sq_feet" and len(match.groups()) >= 3 and match[3]:
+                        unit = match[3].lower()
+                        if "ft" not in unit and "feet" not in unit:
+                            # trailing sqm unit governs both numbers -> convert to sq ft
+                            lower *= 10.7639
+                            upper *= 10.7639
                 if not 0 < lower <= upper < 1e15:
                     return
                 clause = {"range": {field: {"gte": lower, "lte": upper}}}
@@ -411,6 +431,15 @@ def extract_constraints(query: str) -> tuple[str, list[dict]]:
     def bare_market() -> None:
         nonlocal query
         for _ in range(2):  # allow e.g. "over 10 lakh and under 50 lakh"
+            mb = MARKET_BARE_BETWEEN.search(query)
+            if mb:
+                lower = _market_amount(mb[1], mb[2] or mb[4])
+                upper = _market_amount(mb[3], mb[4])
+                if 0 < lower <= upper < 1e15:
+                    clauses.append({"range": {"market_value": {"gte": lower, "lte": upper}}})
+                    query = query[:mb.start()] + " " + query[mb.end():]
+                    continue
+                return
             m = MARKET_BARE.search(query)
             postfix = False
             if not m:
