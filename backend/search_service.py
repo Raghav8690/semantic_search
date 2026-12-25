@@ -256,7 +256,9 @@ class SearchService:
         original_q = q
         q = normalized_text(q)
         constraints = []
-        if mode == "auto":
+        if mode in ("auto", "semantic"):
+            # Constraints become filters on every branch (incl. pure-semantic kNN pre-filter);
+            # the cleaned remaining text is what gets embedded/searched.
             q, constraints = extract_constraints(q)
             if constraints:
                 filters = {**filters, "_query_constraints": constraints}
@@ -309,6 +311,19 @@ class SearchService:
             route = "hybrid"
             lex_hits = run_lexical()["hits"]["hits"]
             knn_hits, _ = run_semantic()
+        elif mode == "semantic":
+            # Pure semantic: kNN only. Lexical runs solely as an explicit fallback
+            # when there is nothing to embed (constraints consumed the query) or
+            # the filtered kNN window comes back empty — never fused/preferred.
+            route = "semantic"
+            if q:
+                knn_hits, ok = run_semantic()
+                if not ok or not knn_hits:
+                    route = "semantic+lexical_fallback"
+                    lex_hits = run_lexical()["hits"]["hits"]
+            else:
+                route = "semantic+lexical_fallback"
+                lex_hits = run_lexical()["hits"]["hits"]
         else:  # auto — adaptive hybrid
             if constraints and not q:
                 route = "auto:structured_filters"

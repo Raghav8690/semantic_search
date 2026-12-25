@@ -9,6 +9,7 @@ import LiveSearchTest from "./LiveSearchTest";
 const MODES = [
   { id: "auto", label: "Auto" },
   { id: "hybrid", label: "Hybrid" },
+  { id: "semantic", label: "Semantic" },
   { id: "keyword", label: "Keyword" },
 ] as const;
 

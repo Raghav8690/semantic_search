@@ -55,7 +55,7 @@ async def search_unavailable(request, exc):
 
 class SearchRequest(BaseModel):
     q: str = Field(min_length=1, max_length=500)
-    mode: str = Field(default="auto", pattern="^(auto|keyword|hybrid)$")
+    mode: str = Field(default="auto", pattern="^(auto|keyword|hybrid|semantic)$")
     size: int = Field(default=10, ge=1, le=50)
     offset: int = Field(default=0, ge=0, le=500)
     facets: bool = False
@@ -104,5 +104,5 @@ def search_get(
     size: int = Query(default=10, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
 ):
-    return service.search(q, mode=mode if mode in ("auto", "keyword", "hybrid") else "auto",
+    return service.search(q, mode=mode if mode in ("auto", "keyword", "hybrid", "semantic") else "auto",
                           size=size, offset=offset)
