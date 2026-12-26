@@ -32,7 +32,7 @@ from backend.query_intent import (  # noqa: E402
 # Serving is restricted to these two reviewed indexes, including health/settings calls.
 PROFILES = {
     "rv": "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20",
-    "maharashtra": "maharashtra_rera_index",
+    "maharashtra": "mahrastra_rera_index_semantic_testing",
 }
 DEFAULT_SCOPE = next((profile for profile, index in PROFILES.items()
                       if index == os.getenv("SEMANTIC_INDEX")), "rv")

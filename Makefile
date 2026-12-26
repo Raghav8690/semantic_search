@@ -5,7 +5,7 @@
 #   make dev       # full-data benchmark index, backend (:8000) + frontend (:5173)
 #
 # Overrides (command line or environment):
-#   make dev SEMANTIC_INDEX=maharashtra_rera_index
+#   make dev SEMANTIC_INDEX=mahrastra_rera_index_semantic_testing
 #   make backend BACKEND_PORT=8000
 #   make index INDEX=rv_transactions_semantic_v2 EMBEDDINGS=eval/artifacts/embeddings/vector_enriched_full_embeddings.npz ARGS="--limit 200034 --stride 1 --recreate"
 

@@ -1,8 +1,7 @@
 """Index preprocessed Maharashtra RERA docs + Kaggle vectors into a NEW index.
 
-Reads exports/maharashtra_rera_data/maharashtra_rera_preprocessed.jsonl and
-eval/artifacts/embeddings/maharashtra_vectors.npz (joined by _id), creates
-maharashtra_rera_index (unique name, never touches the source index), bulk-loads.
+Reads the redacted RERA documents and vector bundle (joined by _id), creates
+mahrastra_rera_index_semantic_testing (unique name, never touches the source index), bulk-loads.
 
 Usage:
     python -m pipeline.index_maharashtra              # create + load (fails if exists)
@@ -88,9 +87,9 @@ def verify_passage_input(path: Path, metadata: dict, ids: list[str]) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--input", type=Path, default=Path("exports/maharashtra_rera_data/maharashtra_rera_preprocessed.jsonl"))
-    ap.add_argument("--vectors", type=Path, default=Path("eval/artifacts/embeddings/maharashtra_vectors.npz"))
-    ap.add_argument("--index", default="maharashtra_rera_index")
+    ap.add_argument("--input", type=Path, default=Path("exports/maharashtra_rera_data/redacted/maharashtra_rera_redacted_documents.jsonl"))
+    ap.add_argument("--vectors", type=Path, default=Path("eval/artifacts/embeddings/maharashtra_vectors_redacted.npz"))
+    ap.add_argument("--index", default="mahrastra_rera_index_semantic_testing")
     ap.add_argument("--recreate", action="store_true", help="Drop the TARGET index if it exists (never the source)")
     args = ap.parse_args()
 
