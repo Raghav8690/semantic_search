@@ -76,46 +76,48 @@ BROAD = {"property", "flat", "house", "plot", "land", "sale", "apartment", "farm
          "makan", "bikri", "jagah", "zameen", "kharidni",
          "घर", "जमीन", "मालमत्ता", "प्लॉट", "भूखंड", "शेतजमीन", "सदनिका", "खरेदी", "विक्री", "भाड्याने"}
 NEGATION = {"not", "no", "without", "except", "नाही", "बिना", "नहीं", "विना"}
-# Accept standard and Indian digit grouping. Treat an unqualified first amount
-# as using the trailing scale, as in "between 20 and 50 lakh".
-# Comparisons include generic Hinglish forms (se kam / zyada / upar / neeche).
+# The unit or an explicit field label distinguishes area and price from IDs.
 COMPARISON = r"under|below|over|above|at most|at least|se\s+kam|se\s+zyada|kam|zyada|neeche|upar"
+POSTFIX = r"se\s+kam|se\s+zyada|se\s+neeche|se\s+upar|kam|zyada"
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?"
-CURRENCY = r"(?:₹\s*|rs\.?\s*|inr\s+)?"
-SCALE = r"crores?|lakhs?|lacs?"
-SQ_FT = r"(?:sq\.?\s*ft\.?|square\s+feet|sq\.?\s*m\.?(?:eter|etres?)?|square\s+met(?:er|re)s?)"
-# Bare forms: the unit/scale itself identifies the field, so no label word is required
-# ("under 1000 sqft", "over 2 crore", "50 lakh se kam"). Unlabeled bare numbers never match.
-SQUARE_FEET_BARE = re.compile(rf"\b({COMPARISON})\s+({NUMBER})\s*({SQ_FT})(?!\w)", re.I)
-MARKET_BARE = re.compile(
-    rf"\b({COMPARISON})\s+({CURRENCY})({NUMBER})\s*({SCALE}|k|thousand|million)s?\b", re.I,
-)
-# Hinglish postfix comparatives: "1000 sqft se kam", "50 lakh se zyada" (operator after value).
-AREA_POSTFIX = re.compile(rf"\b({NUMBER})\s*({SQ_FT})\s+(se\s+kam|se\s+zyada|se\s+neeche|se\s+upar|kam|zyada)\b", re.I)
-MARKET_POSTFIX = re.compile(rf"\b({NUMBER})\s*({SCALE}|k|thousand|million)s?\s+(se\s+kam|se\s+zyada|kam|zyada)\b", re.I)
-MARKET_BARE_BETWEEN = re.compile(
-    rf"\bbetween\s+{CURRENCY}({NUMBER})(?:\s*({SCALE}))?\s+and\s+{CURRENCY}({NUMBER})(?:\s*({SCALE}))?"
-    rf"(?!\w|,\s*\d|\.\d|\s*[%$€£])", re.I,
-)
+CURRENCY = r"₹\s*|rs\.?\s*|inr\s+"
+SCALE = r"crores?|lakhs?|lacs?|thousands?|millions?|billions?|k"
+AREA_UNIT = r"sq\.?\s*ft\.?|square\s+feet|sq\.?\s*m\.?(?:eters?|etres?)?|square\s+met(?:er|re)s?"
+AREA_LABEL = r"(?P<area_label>\b(?:total\s+)?area\s+)?"
+MARKET_LABEL = r"(?P<market_label>\b(?:market value|(?:estimated\s+)?project cost)\s+)?"
 MARKET_END = (
-    rf"(?!\w|,\s*\d|\.\d|\s*(?:,\s*)?(?:{SCALE}|lkh|cr|k|thousand|million|billion|"
-    rf"usd|eur|dollars?|{SQ_FT})\b|\s*[%$€£])"
+    rf"(?!\w|,\s*\d|\.\d|\s*(?:,\s*)?(?:{SCALE}|lkh|cr|"
+    rf"usd|eur|dollars?|{AREA_UNIT})\b|\s*[%$€£])"
 )
-MARKET_VALUE = re.compile(
-    rf"\bmarket value\s+({COMPARISON})\s+{CURRENCY}({NUMBER})(?:\s*({SCALE}))?{MARKET_END}", re.I,
+AREA_RANGE = re.compile(
+    rf"{AREA_LABEL}\b(?:between\s+(?P<between>{NUMBER})|within\s+(?P<within>{NUMBER}))"
+    rf"(?:\s*(?P<first_unit>{AREA_UNIT}))?\s+(?(between)and|to)\s+"
+    rf"(?P<upper>{NUMBER})\s*(?P<unit>{AREA_UNIT})(?!\w)", re.I,
 )
-MARKET_VALUE_BETWEEN = re.compile(
-    rf"\bmarket value\s+between\s+{CURRENCY}({NUMBER})(?:\s*({SCALE}))?"
-    rf"\s+and\s+{CURRENCY}({NUMBER})(?:\s*({SCALE}))?{MARKET_END}", re.I,
-)
-SQUARE_FEET = re.compile(
-    rf"\b(?:total )?area\s+({COMPARISON})\s+({NUMBER})\s*{SQ_FT}(?!\w)", re.I,
-)
-AREA_BETWEEN = re.compile(
-    rf"\b(?:total )?area\s+between\s+({NUMBER})(?:\s*{SQ_FT})?"
-    rf"\s+and\s+({NUMBER})\s*({SQ_FT})(?!\w)",
+AREA_COMPARISON = re.compile(
+    rf"{AREA_LABEL}\b(?P<op>{COMPARISON})\s+(?P<number>{NUMBER})\s*(?P<unit>{AREA_UNIT})(?!\w)"
+    rf"|\b(?P<post_number>{NUMBER})\s*(?P<post_unit>{AREA_UNIT})\s+(?P<post_op>{POSTFIX})\b",
     re.I,
 )
+MARKET_RANGE = re.compile(
+    rf"{MARKET_LABEL}\bbetween\s+(?P<currency>{CURRENCY})?(?P<lower>{NUMBER})"
+    rf"(?:\s*(?P<lower_scale>{SCALE}))?\s+and\s+(?P<upper_currency>{CURRENCY})?"
+    rf"(?P<upper>{NUMBER})(?:\s*(?P<upper_scale>{SCALE}))?{MARKET_END}", re.I,
+)
+MARKET_COMPARISON = re.compile(
+    rf"{MARKET_LABEL}\b(?P<op>{COMPARISON})\s+(?P<currency>{CURRENCY})?(?P<number>{NUMBER})"
+    rf"(?:\s*(?P<scale>{SCALE}))?{MARKET_END}"
+    rf"|\b(?P<post_number>{NUMBER})\s*(?P<post_scale>{SCALE})\s+(?P<post_op>{POSTFIX})\b",
+    re.I,
+)
+AREA_QUALIFIERS = {"carpet", "builtup", "built", "usable", "saleable", "super"}
+SQFT_PER_SQM = 10.7639
+COMPARISON_OPERATORS = {
+    "under": "lt", "below": "lt", "over": "gt", "above": "gt",
+    "at most": "lte", "at least": "gte",
+    "se kam": "lt", "kam": "lt", "neeche": "lt", "se neeche": "lt",
+    "se zyada": "gt", "zyada": "gt", "upar": "gt", "se upar": "gt",
+}
 YEAR_NUMBER = r"(19\d{2}|20\d{2})"
 YEAR_END = r"(?![\w/-]|\.\d|,\s*\d)"
 YEAR_BETWEEN = re.compile(
@@ -279,8 +281,18 @@ def explicit_identifier(query: str):
 def _market_amount(number: str, scale: str | None) -> float:
     value = float(number.replace(",", ""))
     if scale:
-        value *= 10_000_000 if scale.lower().startswith("crore") else 100_000
+        unit = scale.casefold().rstrip("s")
+        value *= {
+            "crore": 10_000_000, "lakh": 100_000, "lac": 100_000,
+            "k": 1_000, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000,
+        }[unit]
     return value
+
+
+def _area_sqft(number: str, unit: str) -> float:
+    value = float(number.replace(",", ""))
+    unit = unit.casefold()
+    return value if "ft" in unit or "feet" in unit else value * SQFT_PER_SQM
 
 
 # Generic place-negation triggers across English, Hinglish, Marathi-latin and Devanagari.
@@ -288,18 +300,46 @@ def _market_amount(number: str, scale: str | None) -> float:
 # from the searchable text so evidence/concepts don't penalize its tokens.
 NEGATION_TRIGGERS = (
     ("except",), ("excluding",), ("exclude",), ("other", "than"),
-    ("not", "in"), ("not", "from"), ("without",),
-    ("ke", "alawa"), ("ko", "chhodkar"), ("chhod", "ke"), ("bina",),
+    ("not", "in"), ("not", "from"),
+    ("ke", "alawa"), ("ko", "chhodkar"), ("chhod", "ke"),
     ("shivay",), ("vyatirikt",),
     ("शिवाय",), ("व्यतिरिक्त",), ("सोडून",), ("वगळता",),
 )
-_PLACE_STOP = {"and", "or", "aur", "या", "किंवा", ",", "plus", "with"}
+_PLACE_STOP = {"and", "or", "aur", "या", "किंवा", "plus", "with", "in", "at", "near",
+               "under", "over", "between", "registered", "excluding", "except", "without"}
 _PLACE_SUFFIX_WORDS = {"city", "town", "district", "taluka", "village", "शहर", "गाव"}
 
 
+_AMENITY_LABELS = ("parking", "balcony terrace", "swimming pool", "lift elevator")
+_AMENITY_ALIASES = {
+    alias: ALIASES[label] for label in _AMENITY_LABELS for alias in ALIASES[label]
+}
+_AMENITY_EXCLUSION = re.compile(
+    r"(?<!\w)(?:without|bina|बिना|विना)\s+(?:a\s+)?("
+    + "|".join(re.escape(alias) for alias in sorted(_AMENITY_ALIASES, key=len, reverse=True))
+    + r")(?!\w)", re.I,
+)
+
+
+def _amenity_clause(alias: str) -> dict:
+    aliases = _AMENITY_ALIASES[alias.casefold()]
+    shoulds = [
+        {"match_phrase": {field: term}} for term in aliases
+        for field in ("search_text", "property_description", "property_description_native")
+    ]
+    shoulds.extend({"term": {"amenities": {"value": term, "case_insensitive": True}}} for term in aliases)
+    if aliases == ALIASES["parking"]:
+        shoulds.append({"term": {"amenities": {"value": "Open Parking", "case_insensitive": True}}})
+    return {"bool": {"should": shoulds, "minimum_should_match": 1}}
+
+
 def _extract_negation(query: str) -> tuple[str, list[dict]]:
+    clauses = [{"bool": {"must_not": [_amenity_clause(match[1])]}}
+               for match in _AMENITY_EXCLUSION.finditer(query)]
+    if clauses:
+        query = _AMENITY_EXCLUSION.sub(" ", query)
+    place_excluded = False
     tokens = words(query)
-    clauses: list[dict] = []
     while True:
         hit = None
         compound_place: list[str] = []
@@ -312,7 +352,7 @@ def _extract_negation(query: str) -> tuple[str, list[dict]]:
             if hit:
                 break
             # Compound form: single token ending with a 1-word trigger, e.g. पुण्याशिवाय = पुण्या + शिवाय.
-            if n == 1:
+            if n == 1 and not trigger[0].isascii():
                 for i, tok in enumerate(tokens):
                     stem = tok[:-len(trigger[0])] if tok.endswith(trigger[0]) else ""
                     if stem and len(stem) >= 2:
@@ -325,144 +365,88 @@ def _extract_negation(query: str) -> tuple[str, list[dict]]:
             break
         i, j = hit
         place: list[str] = list(compound_place)
-        while not place and j < len(tokens) and len(place) < 3 and tokens[j] not in _PLACE_STOP:
-            place.append(tokens[j])
-            j += 1
+        if not place:
+            while j < len(tokens) and len(place) < 4 and tokens[j] not in _PLACE_STOP:
+                place.append(tokens[j])
+                j += 1
         while len(place) > 1 and place[-1] in _PLACE_SUFFIX_WORDS:
             place.pop()
         if not place:
             break
-        variants = list(dict.fromkeys([" ".join(place), *place]))
-        shoulds: list[dict] = []
-        for field in PLACE_NAME_FIELDS:
-            for v in variants:
-                shoulds.append({"term": {field: {"value": v, "case_insensitive": True}}})
-        for field in PLACE_ALIAS_FIELDS:
-            for t in place:
-                shoulds.append({"wildcard": {field: f"*{t.lower()}*"}})
+        phrase = " ".join(place)
+        shoulds = [
+            {"term": {field: {"value": phrase, "case_insensitive": True}}}
+            for field in (*PLACE_NAME_FIELDS, "village.keyword", *(f"{field}.exact" for field in PLACE_ALIAS_FIELDS))
+        ]
+        shoulds.extend({"match_phrase": {field: phrase}} for field in PLACE_ALIAS_FIELDS)
         clauses.append({"bool": {"must_not": [{"bool": {"should": shoulds, "minimum_should_match": 1}}]}})
         tokens = tokens[:i] + tokens[j:]
-    if not clauses:
-        return query, clauses  # untouched: never rewrite non-negation queries (serials etc.)
-    return " ".join(tokens), clauses
+        place_excluded = True
+    return (" ".join(tokens) if place_excluded else query), clauses
 
 
 def extract_constraints(query: str) -> tuple[str, list[dict]]:
-    """Extract structured constraints: place negation, labeled ranges, and bare
-    unit/scale ranges (sqft, lakh/crore) whose unit identifies the field."""
+    """Extract supported ranges and exclusions. Keep ambiguous numbers in the text."""
     query, clauses = _extract_negation(query)
     tokens = set(words(query))
     if (NEGATION | {"or", "किंवा", "या"}).intersection(tokens):
         return query, clauses
-    operators = {"under": "lt", "below": "lt", "over": "gt", "above": "gt",
-                 "at most": "lte", "at least": "gte",
-                 "se kam": "lte", "kam": "lte", "neeche": "lte", "se neeche": "lte",
-                 "se zyada": "gte", "zyada": "gte", "upar": "gte", "se upar": "gte"}
 
-    def remove(pattern: re.Pattern, between: re.Pattern, field: str) -> None:
-        nonlocal query
-        matches = [*pattern.finditer(query), *between.finditer(query)]
-        if len(matches) != 1:
-            return
-        match = matches[0]
-        if field == "area_sq_feet":
-            if not match[0].lower().startswith("total ") and tokens.intersection({
-                "carpet", "builtup", "built", "plot", "usable", "saleable", "super",
-            }):
-                return
-        if match.re is between:
-            if field == "year":
-                lower, upper = int(match[1]), int(match[2])
-                if lower > upper:
-                    return
-                clause = {"terms": {"year": [str(year) for year in range(lower, upper + 1)]}}
+    spans = []
+    years = [*REGISTERED_YEAR.finditer(query), *YEAR_BETWEEN.finditer(query)]
+    if len(years) == 1:
+        year = years[0]
+        lower = int(year[1])
+        upper = int(year[2]) if year.re is YEAR_BETWEEN else lower
+        if lower <= upper:
+            clause = {"term": {"year": str(lower)}} if lower == upper else {
+                "terms": {"year": [str(value) for value in range(lower, upper + 1)]}
+            }
+            clauses.append(clause)
+            spans.append(year.span())
+
+    def add_range(match: re.Match, field: str, bounds: dict) -> None:
+        if (all(0 < value < 1e15 for value in bounds.values())
+                and bounds.get("gte", 0) <= bounds.get("lte", float("inf"))
+                and not any(match.start() < end and start < match.end() for start, end in spans)):
+            clauses.append({"range": {field: bounds}})
+            spans.append(match.span())
+
+    for pattern in (AREA_RANGE, AREA_COMPARISON):
+        for match in pattern.finditer(query):
+            parts = match.groupdict()
+            if tokens.intersection(AREA_QUALIFIERS) or (
+                "plot" in tokens and parts.get("area_label") and not parts["area_label"].lower().startswith("total")
+            ):
+                continue
+            unit = parts.get("unit") or parts.get("post_unit")
+            if pattern is AREA_RANGE:
+                low = _area_sqft(parts["between"] or parts["within"], parts["first_unit"] or unit)
+                bounds = {"gte": low, "lte": _area_sqft(parts["upper"], unit)}
             else:
-                if field == "market_value":
-                    lower = _market_amount(match[1], match[2] or match[4])
-                    upper = _market_amount(match[3], match[4])
-                else:
-                    lower = float(match[1].replace(",", ""))
-                    upper = float(match[2].replace(",", ""))
-                    if field == "area_sq_feet" and len(match.groups()) >= 3 and match[3]:
-                        unit = match[3].lower()
-                        if "ft" not in unit and "feet" not in unit:
-                            # trailing sqm unit governs both numbers -> convert to sq ft
-                            lower *= 10.7639
-                            upper *= 10.7639
-                if not 0 < lower <= upper < 1e15:
-                    return
-                clause = {"range": {field: {"gte": lower, "lte": upper}}}
-        elif field == "year":
-            clause = {"term": {"year": str(int(match[1]))}}
-        else:
-            op = operators[match[1].lower()]
-            value = _market_amount(match[2], match[3] if field == "market_value" else None)
-            if not 0 < value < 1e15:
-                return
-            clause = {"range": {field: {op: value}}}
-        clauses.append(clause)
-        query = query[:match.start()] + " " + query[match.end():]
+                op = " ".join((parts["op"] or parts["post_op"]).lower().split())
+                bounds = {COMPARISON_OPERATORS[op]: _area_sqft(parts["number"] or parts["post_number"], unit)}
+            add_range(match, "area_sq_feet", bounds)
 
-    def bare_area() -> None:
-        nonlocal query
-        for _ in range(2):  # allow e.g. "over 500 and under 1000 sqft"
-            m = SQUARE_FEET_BARE.search(query)
-            postfix = False
-            if not m:
-                m = AREA_POSTFIX.search(query)
-                postfix = bool(m)
-            if not m:
-                return
-            if postfix:
-                value = float(m[1].replace(",", ""))
-                unit = m[2].lower()
-                op = operators[re.sub(r"\s+", " ", m[3].lower())]
+    for pattern in (MARKET_RANGE, MARKET_COMPARISON):
+        for match in pattern.finditer(query):
+            parts = match.groupdict()
+            if not any(value for key, value in parts.items()
+                       if key == "market_label" or "currency" in key or "scale" in key):
+                continue
+            if pattern is MARKET_RANGE:
+                lower_scale = parts["lower_scale"] or (None if parts["currency"] else parts["upper_scale"])
+                bounds = {"gte": _market_amount(parts["lower"], lower_scale),
+                          "lte": _market_amount(parts["upper"], parts["upper_scale"])}
             else:
-                op = operators[re.sub(r"\s+", " ", m[1].lower())]
-                value = float(m[2].replace(",", ""))
-                unit = m[3].lower()
-            if "ft" not in unit and "feet" not in unit:  # square-metre unit -> convert to sq ft
-                value *= 10.7639
-            if not 0 < value < 1e12:
-                return
-            clauses.append({"range": {"area_sq_feet": {op: value}}})
-            query = query[:m.start()] + " " + query[m.end():]
+                op = " ".join((parts["op"] or parts["post_op"]).lower().split())
+                bounds = {COMPARISON_OPERATORS[op]: _market_amount(
+                    parts["number"] or parts["post_number"], parts["scale"] or parts["post_scale"]
+                )}
+            add_range(match, "market_value", bounds)
 
-    def bare_market() -> None:
-        nonlocal query
-        for _ in range(2):  # allow e.g. "over 10 lakh and under 50 lakh"
-            mb = MARKET_BARE_BETWEEN.search(query)
-            if mb:
-                lower = _market_amount(mb[1], mb[2] or mb[4])
-                upper = _market_amount(mb[3], mb[4])
-                if 0 < lower <= upper < 1e15:
-                    clauses.append({"range": {"market_value": {"gte": lower, "lte": upper}}})
-                    query = query[:mb.start()] + " " + query[mb.end():]
-                    continue
-                return
-            m = MARKET_BARE.search(query)
-            postfix = False
-            if not m:
-                m = MARKET_POSTFIX.search(query)
-                postfix = bool(m)
-            if not m:
-                return
-            if postfix:
-                op = operators[re.sub(r"\s+", " ", m[3].lower())]
-                value = _market_amount(m[1], m[2])
-            else:
-                op = operators[re.sub(r"\s+", " ", m[1].lower())]
-                value = _market_amount(m[3], m[4])
-            if not 0 < value < 1e15:
-                return
-            clauses.append({"range": {"market_value": {op: value}}})
-            query = query[:m.start()] + " " + query[m.end():]
-
-    remove(MARKET_VALUE, MARKET_VALUE_BETWEEN, "market_value")
-    remove(SQUARE_FEET, AREA_BETWEEN, "area_sq_feet")
-    remove(REGISTERED_YEAR, YEAR_BETWEEN, "year")
-    bare_area()
-    bare_market()
+    for start, end in sorted(spans, reverse=True):
+        query = query[:start] + " " + query[end:]
     if clauses:
         query = re.sub(r"^[\s,]*(?:and\b[\s,]*)+|(?:\band[\s,.]*)+$", "", query, flags=re.I)
         if not (set(words(query)) - FILLER - {"me", "please", "all", "list"}):

@@ -119,8 +119,6 @@ class SearchAccuracyTests(unittest.TestCase):
         self.assertEqual(filters, vector["knn"]["filter"]["bool"]["filter"])
         self.assertIn({"range": {"market_value": {"lt": 5_000_000}}}, filters)
         self.assertIn({"term": {"year": "2022"}}, filters)
-        self.assertEqual(extract_constraints("flat under 50 lakh")[1], [])
-        self.assertEqual(extract_constraints("market value under 50 thousand")[1], [])
         self.assertEqual(extract_constraints("flat carpet area over 500 sq ft")[1], [])
 
     def test_inclusive_query_ranges_and_selected_filters_apply_to_both_branches(self):
@@ -152,14 +150,42 @@ class SearchAccuracyTests(unittest.TestCase):
             ("", [{"range": {"market_value": {"gte": 9_000_000, "lte": 12_000_000}}}]),
         )
 
+    def test_bare_and_labeled_constraints_keep_their_units(self):
+        self.assertEqual(extract_constraints("market value between 40 and 60 thousand"),
+                         ("", [{"range": {"market_value": {"gte": 40_000, "lte": 60_000}}}]))
+        self.assertEqual(extract_constraints("under 2 million"),
+                         ("", [{"range": {"market_value": {"lt": 2_000_000}}}]))
+        self.assertEqual(extract_constraints("flat under 50 lakh"),
+                         ("flat", [{"range": {"market_value": {"lt": 5_000_000}}}]))
+        self.assertEqual(extract_constraints("900 sqft se kam"),
+                         ("", [{"range": {"area_sq_feet": {"lt": 900}}}]))
+        self.assertEqual(extract_constraints("within 500 to 850 square feet"),
+                         ("", [{"range": {"area_sq_feet": {"gte": 500, "lte": 850}}}]))
+        _, clauses = extract_constraints("area under 100 sqm")
+        self.assertAlmostEqual(clauses[0]["range"]["area_sq_feet"]["lt"], 1076.39)
+        _, clauses = extract_constraints("area between 500 and 900 square meters")
+        self.assertAlmostEqual(clauses[0]["range"]["area_sq_feet"]["lte"], 9687.51)
+
+    def test_negation_keeps_full_place_and_excludes_amenities_separately(self):
+        text, clauses = extract_constraints("projects except Navi Mumbai")
+        self.assertEqual(text, "")
+        places = clauses[0]["bool"]["must_not"][0]["bool"]["should"]
+        self.assertIn({"term": {"city": {"value": "navi mumbai", "case_insensitive": True}}}, places)
+        self.assertFalse(any("wildcard" in clause for clause in places))
+        text, clauses = extract_constraints("flat without swimming pool in Pune")
+        self.assertEqual(text.split(), ["flat", "in", "Pune"])
+        amenities = clauses[0]["bool"]["must_not"][0]["bool"]["should"]
+        self.assertIn({"match_phrase": {"search_text": "swimming pool"}}, amenities)
+        self.assertFalse(any("city" in clause.get("term", {}) for clause in amenities))
+
     def test_ambiguous_or_invalid_ranges_do_not_become_filters(self):
         for query in (
             "flat under 40 lakh or market value between 80 and 90 lakh",
             "flat not registered between 2020 and 2023",
             "market value between 60 and 40 lakh",
-            "market value between 40 and 60 thousand",
+            "between 400 and 800",
             "carpet area between 500 and 900 sq ft",
-            "area between 500 and 900 square meters",
+            "carpet area under 500 sq ft",
         ):
             with self.subTest(query=query):
                 self.assertEqual(extract_constraints(query), (query, []))
