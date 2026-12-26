@@ -304,6 +304,20 @@ class SearchAccuracyTests(unittest.TestCase):
         should = self.service.client.search.call_args.kwargs["body"]["query"]["bool"]["should"]
         self.assertIn({"term": {"project_id_num": {"value": 21008, "boost": 10}}}, should)
 
+    def test_semantic_with_elevator_keeps_knn_only_and_filters_for_lift_evidence(self):
+        self.responses([hit("match", property_description="Lift to all floors")])
+        result = self.service.search("apartment with elevator access", mode="semantic", index_scope="rv")
+        filters = self.service.client.search.call_args.kwargs["body"]["knn"]["filter"]["bool"]["filter"]
+        self.assertIn({"match_phrase": {"property_description": "lift"}}, filters[0]["bool"]["should"])
+        self.assertEqual(result["effective_route"], "semantic")
+        self.service.client.search.assert_called_once()
+
+    def test_exact_building_name_survives_candidate_address_tokens(self):
+        self.responses([hit("other", district_name="Block No 1"),
+                        hit("building", building_name="BLOCK NO 1")])
+        result = self.service.search("BLOCK NO 1", index_scope="rv")
+        self.assertIn("building", [item["_id"] for item in result["hits"]])
+
     def test_semantic_both_uses_lexical_only_when_neither_index_has_vectors(self):
         def search(**request):
             if "knn" in request["body"]:

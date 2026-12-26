@@ -336,6 +336,22 @@ def _amenity_clause(alias: str) -> dict:
     return {"bool": {"should": shoulds, "minimum_should_match": 1}}
 
 
+def required_amenities(query: str) -> list[dict]:
+    """Only an explicit positive amenity phrase becomes a kNN pre-filter."""
+    tokens = words(query)
+    if (NEGATION | {"or", "किंवा", "या"}).intersection(tokens):
+        return []
+    text = f" {' '.join(tokens)} "
+    clauses = []
+    for label in _AMENITY_LABELS:
+        for alias in ALIASES[label]:
+            normalized = " ".join(_phrase_tokens(alias))
+            if f" with {normalized} " in text or f" with a {normalized} " in text:
+                clauses.append(_amenity_clause(alias))
+                break
+    return clauses
+
+
 def _extract_negation(query: str) -> tuple[str, list[dict]]:
     clauses = [{"bool": {"must_not": [_amenity_clause(match[1])]}}
                for match in _AMENITY_EXCLUSION.finditer(query)]

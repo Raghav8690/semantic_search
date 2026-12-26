@@ -26,7 +26,7 @@ from pipeline.search_document import normalized_identifier, normalized_text  # n
 from backend.query_intent import (  # noqa: E402
     FILLER, NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, SQFT_PER_SQM, _within_edits, concepts,
     correct_property_spelling, evidence, explicit_identifier, extract_constraints,
-    place_suffix, place_words, property_intent, semantic_query, words,
+    place_suffix, place_words, required_amenities, property_intent, semantic_query, words,
 )
 
 # Serving is restricted to these two reviewed indexes, including health/settings calls.
@@ -351,6 +351,8 @@ class SearchService:
             # Constraints become filters on every branch (incl. pure-semantic kNN pre-filter);
             # the cleaned remaining text is what gets embedded/searched.
             q, constraints = extract_constraints(q)
+            if mode == "semantic":
+                constraints.extend(required_amenities(q))
             if constraints:
                 filters["_query_constraints"] = constraints
         if profile == "maharashtra" and mode == "auto":
@@ -507,7 +509,10 @@ class SearchService:
             negated = bool(NEGATION.intersection(query_tokens))
             places_by_hit = [set(place_words(hit["_source"])) for hit in fused]
             place_vocab = set().union(*places_by_hit)
-            place_tokens = meaningful & place_vocab
+            # A coincidental location token must not suppress exact names or addresses.
+            # Implicit place words are useful only in property-intent searches.
+            place_tokens = {token for token in meaningful & place_vocab - NEGATION
+                            if is_property and token.isalpha() and len(token) >= 3}
             explicit_place = re.search(r"(?:in|at)\s+([a-z]{4,})[.,!?]?$", q, re.I) if is_property else None
             if explicit_place and fuzzy_place:
                 place_tokens.add(fuzzy_place)
