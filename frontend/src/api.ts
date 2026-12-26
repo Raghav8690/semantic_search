@@ -28,6 +28,8 @@ export interface SearchResponse {
 export interface SearchFilters {
   property_type?: string[];
   property_category?: string[];
+  project_type?: string[];
+  project_status?: string[];
   district_name?: string[];
   taluka?: string[];
   village?: string[];
@@ -82,7 +84,15 @@ export async function setRefreshInterval(enabled: boolean): Promise<RefreshInter
   return res.json();
 }
 
-export async function health(): Promise<{ elasticsearch: boolean; doc_count: number | null; index: string }> {
+interface IndexHealth {
+  doc_count: number | null;
+  index: string;
+}
+
+export async function health(): Promise<IndexHealth & {
+  elasticsearch: boolean;
+  indexes: Record<Exclude<IndexScope, "both">, IndexHealth>;
+}> {
   const res = await fetch("/api/health");
   if (!res.ok) throw new Error("health failed");
   return res.json();

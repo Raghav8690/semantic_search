@@ -160,7 +160,10 @@ def words(text: str) -> list[str]:
     normalized = unicodedata.normalize("NFKC", text).casefold()
     out: list[str] = []
     for tok in normalized.translate(_WORD_TRANSLATION).split():
-        out.extend(_split_locative(tok))
+        if tok.endswith(_LOCATIVE_SUFFIXES):
+            out.extend(_split_locative(tok))
+        else:
+            out.append(tok)
     return out
 
 
@@ -374,6 +377,8 @@ def _extract_negation(query: str) -> tuple[str, list[dict]]:
         if not place:
             break
         phrase = " ".join(place)
+        if phrase in {"active", "completed", "lapsed", "revoked", "de-registered", "de registered", "abeyance"}:
+            break
         shoulds = [
             {"term": {field: {"value": phrase, "case_insensitive": True}}}
             for field in (*PLACE_NAME_FIELDS, "village.keyword", *(f"{field}.exact" for field in PLACE_ALIAS_FIELDS))
@@ -409,6 +414,8 @@ def extract_constraints(query: str) -> tuple[str, list[dict]]:
         if (all(0 < value < 1e15 for value in bounds.values())
                 and bounds.get("gte", 0) <= bounds.get("lte", float("inf"))
                 and not any(match.start() < end and start < match.end() for start, end in spans)):
+            if field == "market_value" and set(bounds) <= {"lt", "lte"}:
+                bounds["gt"] = 0
             clauses.append({"range": {field: bounds}})
             spans.append(match.span())
 
@@ -455,8 +462,9 @@ def extract_constraints(query: str) -> tuple[str, list[dict]]:
 
 
 def evidence(query: str, source: dict, matches: dict[str, tuple[str, ...]], *,
-             fuzzy: bool = False, fuzzy_place: str | None = None):
-    tokens = words(query)
+             fuzzy: bool = False, fuzzy_place: str | None = None,
+             query_tokens: list[str] | None = None, candidate_places: set[str] | None = None):
+    tokens = words(query) if query_tokens is None else query_tokens
     meaningful = set(tokens) - FILLER
     source_tokens = words(" ".join(str(source.get(field, "")) for field in (
         "property_description", "property_description_native", "search_text", "property_category",
@@ -476,8 +484,10 @@ def evidence(query: str, source: dict, matches: dict[str, tuple[str, ...]], *,
             for alias in alternatives:
                 if _alias_phrase(alias) in query_text:
                     covered.update(meaningful.intersection(_phrase_tokens(alias)))
+    if candidate_places is None and (fuzzy or fuzzy_place):
+        candidate_places = set(place_words(source))
     if fuzzy and meaningful - covered:
-        fuzzy_words = set(place_words(source))
+        fuzzy_words = set(candidate_places or ())
         fuzzy_words.update(words(" ".join(str(source.get(field, "")) for field in PERSON_BUILDING_FIELDS)))
         for token in meaningful - covered:
             if token.isalpha() and len(token) >= 4 and any(
@@ -486,7 +496,7 @@ def evidence(query: str, source: dict, matches: dict[str, tuple[str, ...]], *,
             ):
                 covered.add(token)
     if fuzzy_place and fuzzy_place in meaningful - covered:
-        if any(_within_edits(fuzzy_place, word, 1) for word in place_words(source) if word.isalpha()):
+        if any(_within_edits(fuzzy_place, word, 1) for word in candidate_places or () if word.isalpha()):
             covered.add(fuzzy_place)
 
     unmatched = meaningful - covered

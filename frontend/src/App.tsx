@@ -23,6 +23,8 @@ const EXAMPLES = [
 
 const PROPERTY_TYPES = ["Sale", "Mortgage", "Rental", "Gift Deed", "Conveyance", "Cancellation", "Other"];
 const CATEGORIES = ["URBAN_FLAT", "PLOT_LAND", "ROW_HOUSE", "AGRI_LAND", "CHAWL_ROOM"];
+const PROJECT_TYPES = ["Residential / Group Housing", "Commercial", "Plotted", "Mixed", "Others"];
+const PROJECT_STATUSES = ["Active", "Completed", "Lapsed", "Revoked", "De-Registered", "Under Abeyance As Per Order"];
 const PAGE = 10;
 
 const inr = (v: unknown) =>
@@ -40,7 +42,7 @@ export default function App() {
   const [selected, setSelected] = useState<Hit | null>(null);
   const [docCount, setDocCount] = useState<number | null>(null);
   const [esOk, setEsOk] = useState<boolean | null>(null);
-  const [index, setIndex] = useState<string | null>(null);
+  const [rvHealth, setRvHealth] = useState<{ index: string; doc_count: number | null }>();
   const [refreshEnabled, setRefreshEnabled] = useState<boolean | null>(null);
   const [refreshBusy, setRefreshBusy] = useState(false);
   const [view, setView] = useState<"search" | "live-test">(
@@ -49,6 +51,7 @@ export default function App() {
 
   const [fType, setFType] = useState("");
   const [fCategory, setFCategory] = useState("");
+  const [fStatus, setFStatus] = useState("");
   const [fDistrict, setFDistrict] = useState("");
   const [fPincode, setFPincode] = useState("");
   const [fMin, setFMin] = useState("");
@@ -56,7 +59,7 @@ export default function App() {
 
   useEffect(() => {
     health()
-      .then((h) => { setEsOk(h.elasticsearch); setDocCount(h.doc_count); setIndex(h.index); })
+      .then((h) => { setEsOk(h.elasticsearch); setDocCount(h.doc_count); setRvHealth(h.indexes?.rv); })
       .catch(() => setEsOk(false));
     getRefreshInterval()
       .then((r) => setRefreshEnabled(r.enabled))
@@ -77,8 +80,9 @@ export default function App() {
   }
 
   const filters = (): SearchFilters => ({
-    ...(fType ? { property_type: [fType] } : {}),
-    ...(fCategory ? { property_category: [fCategory] } : {}),
+    ...(fType ? (scope === "maharashtra" ? { project_type: [fType] } : { property_type: [fType] }) : {}),
+    ...(fCategory && scope !== "maharashtra" ? { property_category: [fCategory] } : {}),
+    ...(fStatus && scope === "maharashtra" ? { project_status: [fStatus] } : {}),
     ...(fDistrict ? { district_name: [fDistrict] } : {}),
     ...(fPincode ? { pincode: [fPincode] } : {}),
     ...(fMin ? { min_market_value: Number(fMin) } : {}),
@@ -142,8 +146,8 @@ export default function App() {
           ))}
         </nav>
         {view === "live-test" ? (
-          <LiveSearchTest index={esOk ? index : null} docCount={docCount}
-            renderHit={(hit, rank) => <HitCard key={hit._id} hit={hit} rank={rank} onOpen={() => setSelected(hit)} />} />
+          <LiveSearchTest index={esOk ? rvHealth?.index ?? null : null} docCount={rvHealth?.doc_count ?? null}
+            renderHit={(hit, rank) => <HitCard key={`${hit.source_index ?? ""}:${hit._id}`} hit={hit} rank={rank} onOpen={() => setSelected(hit)} />} />
         ) : <>
         {/* Search bar */}
         <form
@@ -175,7 +179,13 @@ export default function App() {
           <select
             aria-label="Index scope"
             value={scope}
-            onChange={(e) => setScope(e.target.value as IndexScope)}
+            onChange={(e) => {
+              setScope(e.target.value as IndexScope);
+              setFType("");
+              setFCategory("");
+              setFStatus("");
+              setFacetOptions(undefined);
+            }}
             className="rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-medium text-slate-700"
             title="Choose which index(es) to search"
           >
@@ -201,8 +211,13 @@ export default function App() {
           {/* Filters */}
           <aside className="h-fit rounded-2xl bg-white p-4 shadow-sm">
             <h2 className="mb-3 text-sm font-semibold text-slate-800">Filters</h2>
-            <FilterSelect label="Property type" value={fType} onChange={setFType} options={[...new Set([...PROPERTY_TYPES, ...(facetOptions?.property_type?.map((f) => f.key) ?? [])])]} />
-            <FilterSelect label="Category" value={fCategory} onChange={setFCategory} options={[...new Set([...CATEGORIES, ...(facetOptions?.property_category?.map((f) => f.key) ?? [])])]} />
+            {scope === "maharashtra" ? <>
+              <FilterSelect label="Project type" value={fType} onChange={setFType} options={PROJECT_TYPES} />
+              <FilterSelect label="Project status" value={fStatus} onChange={setFStatus} options={PROJECT_STATUSES} />
+            </> : <>
+              <FilterSelect label="Property type" value={fType} onChange={setFType} options={[...new Set([...PROPERTY_TYPES, ...(facetOptions?.property_type?.map((f) => f.key) ?? [])])]} />
+              <FilterSelect label="Category" value={fCategory} onChange={setFCategory} options={[...new Set([...CATEGORIES, ...(facetOptions?.property_category?.map((f) => f.key) ?? [])])]} />
+            </>}
             <FilterText label="District" value={fDistrict} onChange={setFDistrict} placeholder="e.g. Jalgaon" />
             <FilterText label="Pincode" value={fPincode} onChange={setFPincode} placeholder="e.g. 425001" />
             <div className="mb-3 grid grid-cols-2 gap-2">
@@ -266,7 +281,7 @@ export default function App() {
 
             <div className="space-y-3">
               {result?.hits.map((hit, i) => (
-                <HitCard key={hit._id} hit={hit} rank={result.offset + i + 1} onOpen={() => setSelected(hit)} />
+                <HitCard key={`${hit.source_index ?? ""}:${hit._id}`} hit={hit} rank={result.offset + i + 1} onOpen={() => setSelected(hit)} />
               ))}
             </div>
 

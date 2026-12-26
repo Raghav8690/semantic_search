@@ -15,27 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.search_service import SearchService, SearchUnavailable  # noqa: E402
 
-import contextlib  # noqa: E402
-
-
-@contextlib.asynccontextmanager
-async def lifespan(_app: FastAPI):
-    # Backend running  -> refresh_interval = 1s (docs visible promptly while testing)
-    # Backend stopping -> refresh_interval = -1 (no periodic refresh load on the server)
-    try:
-        print("startup: refresh_interval ->", service.set_refresh_interval(True))
-    except Exception as exc:  # never block startup on ES settings
-        print(f"startup: could not set refresh_interval=1s ({exc})")
-    try:
-        yield
-    finally:
-        try:
-            print("shutdown: refresh_interval ->", service.set_refresh_interval(False))
-        except Exception as exc:
-            print(f"shutdown: could not set refresh_interval=-1 ({exc})")
-
-
-app = FastAPI(title="rv_transactions semantic search", lifespan=lifespan)
+app = FastAPI(title="Property semantic search")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -56,12 +36,14 @@ async def search_unavailable(request, exc):
 class SearchRequest(BaseModel):
     q: str = Field(min_length=1, max_length=500)
     mode: str = Field(default="auto", pattern="^(auto|keyword|hybrid|semantic)$")
-    index_scope: str = Field(default="both", pattern="^(rv|maharashtra|both)$")
+    index_scope: str | None = Field(default=None, pattern="^(rv|maharashtra|both)$")
     size: int = Field(default=10, ge=1, le=50)
     offset: int = Field(default=0, ge=0, le=500)
     facets: bool = False
     property_type: list[str] | None = None
     property_category: list[str] | None = None
+    project_type: list[str] | None = None
+    project_status: list[str] | None = None
     district_name: list[str] | None = None
     taluka: list[str] | None = None
     village: list[str] | None = None
@@ -93,7 +75,7 @@ def set_refresh_interval(req: RefreshIntervalRequest):
 @app.post("/api/search")
 def search(req: SearchRequest):
     filters = {k: v for k, v in req.model_dump().items()
-               if k in ("property_type", "property_category", "district_name", "taluka", "village",
+               if k in ("property_type", "property_category", "project_type", "project_status", "district_name", "taluka", "village",
                         "pincode", "year", "min_market_value", "max_market_value") and v not in (None, [])}
     return service.search(req.q, mode=req.mode, filters=filters, size=req.size, offset=req.offset,
                           facets=req.facets, index_scope=req.index_scope)
@@ -103,10 +85,10 @@ def search(req: SearchRequest):
 def search_get(
     q: str = Query(min_length=1, max_length=500),
     mode: str = Query(default="auto"),
-    index_scope: str = Query(default="both"),
+    index_scope: str | None = Query(default=None, pattern="^(rv|maharashtra|both)$"),
     size: int = Query(default=10, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
 ):
     return service.search(q, mode=mode if mode in ("auto", "keyword", "hybrid", "semantic") else "auto",
-                          index_scope=index_scope if index_scope in ("rv", "maharashtra", "both") else "both",
+                          index_scope=index_scope,
                           size=size, offset=offset)

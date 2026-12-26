@@ -96,7 +96,7 @@ export default function LiveSearchTest({ index, docCount, renderHit }: {
         await wait(350, signal);
         setStatus("Searching…");
         try {
-          const response = await search(text, "auto", 0, test.filters, { signal, facets: false });
+          const response = await search(text, "auto", 0, test.filters, { signal, facets: false, indexScope: "rv" });
           signal.throwIfAborted();
           setResult(response);
           setStatus(`${response.effective_route} · ${response.took_ms} ms · ${response.total_in_window} candidates${response.degraded ? " · degraded" : ""}`);

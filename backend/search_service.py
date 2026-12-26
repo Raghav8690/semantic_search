@@ -11,9 +11,9 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 from elasticsearch import Elasticsearch
-from elasticsearch import NotFoundError
 
 import sys
 from pathlib import Path
@@ -23,17 +23,19 @@ from export import get_client  # noqa: E402
 from pipeline.embedder import E5Embedder  # noqa: E402
 from pipeline.search_document import normalized_identifier, normalized_text  # noqa: E402
 from backend.query_intent import (  # noqa: E402
-    FILLER, NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, _within_edits, concepts,
+    FILLER, NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, SQFT_PER_SQM, _within_edits, concepts,
     correct_property_spelling, evidence, explicit_identifier, extract_constraints,
     place_suffix, place_words, property_intent, semantic_query, words,
 )
 
-INDEX = os.getenv("SEMANTIC_INDEX", "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20")
-# Named index profiles for the UI scope selector (rv | maharashtra | both).
+# Serving is restricted to these two reviewed indexes, including health/settings calls.
 PROFILES = {
-    "rv": os.getenv("RV_INDEX", "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20"),
-    "maharashtra": os.getenv("MAHA_INDEX", "maharashtra_rera_index"),
+    "rv": "rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20",
+    "maharashtra": "maharashtra_rera_index",
 }
+DEFAULT_SCOPE = next((profile for profile, index in PROFILES.items()
+                      if index == os.getenv("SEMANTIC_INDEX")), "rv")
+INDEX = PROFILES[DEFAULT_SCOPE]
 WINDOW = 50
 KNN_K = 50
 NUM_CANDIDATES = 150
@@ -45,6 +47,8 @@ SEMANTIC_EVIDENCE_SCORE = 0.90
 
 OID_RE = re.compile(r"^[0-9a-f]{24}$", re.I)
 PARTIAL_ID_RE = re.compile(r"^[0-9a-f]{8,23}$", re.I)
+RERA_REG_RE = re.compile(r"(?:P[0-9]{11}|PR[0-9]{13})", re.I)
+CERTIFICATE_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:;[0-9]+(?:\.[0-9]+)*)?", re.I)
 PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 SERIAL_RE = re.compile(r"^[A-Za-z0-9]{1,12}/[0-9]{4}$")
 BARE_NUMBER = re.compile(r"[0-9]+(?:[./-][0-9]+)*")
@@ -56,6 +60,10 @@ EXACT_PLACE_FIELDS = (*(f"{field}.exact" for field in PLACE_FIELDS),
 def detect_exact(q: str):
     """Return the dedicated lookup for a confident identifier or a bare number."""
     q = normalized_text(q)
+    if RERA_REG_RE.fullmatch(q):
+        return ("project_reg_id", q, "rera_registration")
+    if CERTIFICATE_RE.fullmatch(q):
+        return ("certificate_id", q, "rera_certificate")
     if OID_RE.fullmatch(q):
         return ("id", q.lower(), "document_id")
     if PAN_RE.fullmatch(q.upper()):
@@ -114,12 +122,29 @@ class SearchService:
 
     # -- filter clause shared by every branch -------------------------------
     @staticmethod
-    def _filter_clause(filters: dict) -> list:
+    def _filter_clause(filters: dict, index: str | None = None) -> list:
         clauses = []
-        for field in ("property_type", "property_category", "project_status", "project_type", "district_name", "taluka", "village", "pincode", "year"):
-            vals = filters.get(field)
+        maha = index == PROFILES["maharashtra"]
+        fields = {
+            "property_type": "project_type" if maha else "property_type",
+            "property_category": "property_category",
+            "project_status": "project_status", "project_type": "project_type",
+            "district_name": "district" if maha else "district_name",
+            "taluka": "city" if maha else "taluka", "village": "village", "pincode": "pincode",
+            "year": "year",
+        }
+        for key, field in fields.items():
+            vals = filters.get(key)
             if vals:
-                clauses.append({"terms": {field: vals if isinstance(vals, list) else [vals]}})
+                vals = vals if isinstance(vals, list) else [vals]
+                if maha and key == "district_name":
+                    clauses.append({"bool": {"should": [exact_term(field, val) for val in vals],
+                                             "minimum_should_match": 1}})
+                elif maha and key == "village":
+                    clauses.append({"bool": {"should": [exact_term("village.keyword", val) for val in vals],
+                                             "minimum_should_match": 1}})
+                else:
+                    clauses.append({"terms": {field: vals}})
         rng = {}
         if filters.get("min_market_value") is not None:
             rng["gte"] = filters["min_market_value"]
@@ -128,39 +153,45 @@ class SearchService:
         if rng:
             clauses.append({"range": {"market_value": rng}})
         clauses.extend(filters.get("_query_constraints", []))
-        return clauses
+        return SearchService._adapt_constraints(clauses) if maha else clauses
 
     @staticmethod
     def _adapt_constraints(clauses: list) -> list:
-        """Map generic constraint fields to the Maharashtra index's field names/units.
-
-        area_sq_feet (sqft) -> land_area_sqmts (sqm, values /10.7639);
-        market_value -> estimated_project_cost (INR, unchanged).
-        """
-        def walk(node):
-            if isinstance(node, dict):
-                out = {}
-                for k, v in node.items():
-                    if k == "area_sq_feet" and isinstance(v, dict):
-                        out["land_area_sqmts"] = {
-                            op: (val / 10.7639 if isinstance(val, (int, float)) else val)
-                            for op, val in v.items()
-                        }
-                    elif k == "market_value":
-                        out["estimated_project_cost"] = walk(v)
+        """Translate transaction field names into RERA cost, area and approval-date fields."""
+        adapted = []
+        for clause in clauses:
+            if "market_value" in clause.get("range", {}):
+                clause = {"range": {"estimated_project_cost": clause["range"]["market_value"]}}
+            elif "area_sq_feet" in clause.get("range", {}):
+                bounds = clause["range"]["area_sq_feet"]
+                clause = {"range": {"land_area_sqmts": {op: value / SQFT_PER_SQM for op, value in bounds.items()}}}
+            elif "year" in clause.get("term", {}) or "year" in clause.get("terms", {}):
+                years = clause["terms"]["year"] if "terms" in clause else [clause["term"]["year"]]
+                years = sorted({int(y) for y in years if re.fullmatch(r"(?:19|20)[0-9]{2}", str(y))})
+                bands = []
+                for year in years:
+                    if bands and bands[-1][1] + 1 == year:
+                        bands[-1][1] = year
                     else:
-                        out[k] = walk(v)
-                return out
-            if isinstance(node, list):
-                return [walk(x) for x in node]
-            return node
-
-        return walk(clauses)
+                        bands.append([year, year])
+                ranges = [{"range": {"approved_date": {"gte": f"{lo}-01-01", "lte": f"{hi}-12-31"}}}
+                          for lo, hi in bands]
+                if len(ranges) == 1:
+                    clause = ranges[0]
+                elif ranges:
+                    clause = {"bool": {"should": ranges, "minimum_should_match": 1}}
+                else:
+                    clause = {"match_none": {}}
+            adapted.append(clause)
+        return adapted
 
     # -- branches -------------------------------------------------------------
     def _search_index(self, body: dict, index: str | None = None) -> dict:
+        target = index or INDEX
+        if target not in PROFILES.values():
+            raise ValueError("Search index is outside the allowed profiles")
         response = self.client.search(
-            index=index or INDEX,
+            index=target,
             body={**body, "timeout": SEARCH_TIMEOUT},
             allow_partial_search_results=False,
         )
@@ -185,6 +216,11 @@ class SearchService:
                          "seller_name_text^4", "building_name^4", "property_description^2",
                          "property_description_native^2", *PLACE_FIELDS,
                          "project_name^4", "promoter_name^4", "amenities^3", "search_text^2"]
+        if index == PROFILES["maharashtra"]:
+            text_fields = ["search_text", "project_name^5", "promoter_name^5", "building_names^3",
+                           "district^2", "city^2", "village", "locality", "pincode",
+                           "amenities^2", "unit_types^2", "professionals^2"]
+            phrase_fields = ["project_name^4", "promoter_name^4", "search_text^2", "village", "locality"]
         should = [
             {"multi_match": {"query": q, "type": "best_fields", "fields": text_fields}},
             {"multi_match": {"query": q, "type": "phrase", "fields": phrase_fields, "boost": 2}},
@@ -196,11 +232,12 @@ class SearchService:
                 "fuzziness": 1, "max_expansions": 20, "boost": 2,
             }})
         if not property_intent(q, matches):
+            fuzzy_fields = ["buyer_name_text^3", "seller_name_text^3", "buyer_name_aliases^3",
+                            "seller_name_aliases^3", "building_name^2", *PLACE_FIELDS]
+            if index == PROFILES["maharashtra"]:
+                fuzzy_fields = ["project_name^3", "promoter_name^3", "village", "locality"]
             should.append({"multi_match": {
-                "query": q, "fields": ["buyer_name_text^3", "seller_name_text^3",
-                                       "buyer_name_aliases^3", "seller_name_aliases^3", "building_name^2",
-                                       *PLACE_FIELDS],
-                "fuzziness": "AUTO", "operator": "and",
+                "query": q, "fields": fuzzy_fields, "fuzziness": "AUTO", "operator": "and",
             }})
             should.extend(exact_term(field, q, 12) for field in (
                 "buyer_name_aliases.exact", "seller_name_aliases.exact", "buyer_names",
@@ -223,18 +260,19 @@ class SearchService:
             "size": WINDOW,
             "track_total_hits": False,
             "_source": self._source_excludes,
-            "query": {"bool": {**query, "filter": self._filter_clause(filters)}},
+            "query": {"bool": {**query, "filter": self._filter_clause(filters, index)}},
         }
         if facets:
             body["aggs"] = {
                 f: {"terms": {"field": f, "size": 10}}
-                for f in ("property_type", "property_category", "district_name")
+                for f in (("project_type", "project_status", "district") if index == PROFILES["maharashtra"]
+                          else ("property_type", "property_category", "district_name"))
             }
         return self._search_index(body, index)
 
     def _knn(self, qvec: list[float], filters: dict, index: str | None = None) -> dict:
         knn = {"field": "combined_vector", "query_vector": qvec, "k": KNN_K, "num_candidates": NUM_CANDIDATES}
-        clauses = self._filter_clause(filters)
+        clauses = self._filter_clause(filters, index)
         if clauses:
             knn["filter"] = {"bool": {"filter": clauses}}
         return self._search_index({
@@ -242,7 +280,11 @@ class SearchService:
         }, index)
 
     def _exact(self, field: str, value: str, kind: str, filters: dict, index: str | None = None) -> dict:
-        if kind == "pan_buyer":
+        if index == PROFILES["maharashtra"] and kind == "number":
+            terms = [exact_term("pincode", value)]
+            if value.isascii() and value.isdigit() and len(value) <= 19 and int(value) < 2**63:
+                terms.append({"term": {"project_id_num": {"value": int(value), "boost": 10}}})
+        elif kind == "pan_buyer":
             terms = [exact_term("buyer_pan", value), exact_term("seller_pan", value)]
         elif kind == "partial_id":
             terms = [{"prefix": {"id": value}}]
@@ -261,7 +303,7 @@ class SearchService:
 
     def _lookup(self, terms: list[dict], filters: dict, location: str | None = None,
                 index: str | None = None) -> dict:
-        clauses = self._filter_clause(filters)
+        clauses = self._filter_clause(filters, index)
         if location:
             clauses.append({"bool": {"should": [
                 *(exact_term(field, location) for field in EXACT_PLACE_FIELDS),
@@ -291,7 +333,8 @@ class SearchService:
 
     # -- per-index core (one profile) ------------------------------------------
     def _search_one(self, profile: str, q: str, mode: str = "auto", filters: dict | None = None,
-                    facets: bool = False):
+                    facets: bool = False, defer_semantic_fallback: bool = False,
+                    fallback_only: bool = False):
         """Run the full routing pipeline against ONE profile index.
 
         Returns (fused_hits, route, degraded, timings, facet_data, is_exact).
@@ -308,9 +351,7 @@ class SearchService:
             # the cleaned remaining text is what gets embedded/searched.
             q, constraints = extract_constraints(q)
             if constraints:
-                if profile == "maharashtra":
-                    constraints = self._adapt_constraints(constraints)
-                filters = {**filters, "_query_constraints": constraints}
+                filters["_query_constraints"] = constraints
         if profile == "maharashtra" and mode == "auto":
             # Generic type/status intent words -> filters on this index's vocabulary.
             toks = set(words(q))
@@ -322,20 +363,29 @@ class SearchService:
                 type_hits.append("Others")
             if type_hits and "project_type" not in filters:
                 filters["project_type"] = type_hits
-            status_hits = [v for tok, v in (
-                ("completed", "Completed"), ("active", "Active"),
-                ("lapsed", "Lapsed"), ("revoked", "Revoked"),
-            ) if tok in toks]
-            if "deregistered" in toks or "de-registered" in q.lower() or "de registered" in q.lower():
-                status_hits.append("De-Registered")
-            if "abeyance" in toks:
-                status_hits.append("Under Abeyance As Per Order")
+            status_aliases = {
+                "completed": "Completed", "active": "Active", "lapsed": "Lapsed", "revoked": "Revoked",
+                "deregistered": "De-Registered", "de-registered": "De-Registered",
+                "de registered": "De-Registered", "abeyance": "Under Abeyance As Per Order",
+            }
+            status_pattern = "|".join(re.escape(alias) for alias in status_aliases)
+            negative = re.compile(rf"\b(?:not|except|excluding|without)\s+({status_pattern})(?!\w)", re.I)
+            excluded = list(dict.fromkeys(status_aliases[m[1].lower()] for m in negative.finditer(q)))
+            if excluded:
+                constraints.append({"bool": {"must_not": [{"terms": {"project_status": excluded}}]}})
+                filters["_query_constraints"] = constraints
+                q = negative.sub(" ", q).strip()
+            status_hits = list(dict.fromkeys(
+                status_aliases[m[0].lower()] for m in re.finditer(rf"\b(?:{status_pattern})(?!\w)", q, re.I)
+            ))
             if status_hits and "project_status" not in filters:
                 filters["project_status"] = status_hits
+            if constraints and not (set(words(q)) - FILLER):
+                q = ""
         matches = concepts(q)
         is_property = property_intent(q, matches)
         short_number = bool(BARE_NUMBER.fullmatch(normalized_identifier(q)))
-        if len(q) < 3 and not (constraints or (mode == "auto" and short_number and filters)):
+        if len(q) < 3 and not (constraints or (mode == "auto" and short_number)):
             return [], "quality_gate:too_short", False, {}, None, False
         degraded = False
         route = None
@@ -384,12 +434,9 @@ class SearchService:
             # when there is nothing to embed (constraints consumed the query) or
             # the filtered kNN window comes back empty — never fused/preferred.
             route = "semantic"
-            if q:
-                knn_hits, ok = run_semantic()
-                if not ok or not knn_hits:
-                    route = "semantic+lexical_fallback"
-                    lex_hits = run_lexical()["hits"]["hits"]
-            else:
+            if q and not fallback_only:
+                knn_hits, _ = run_semantic()
+            if not knn_hits and not defer_semantic_fallback:
                 route = "semantic+lexical_fallback"
                 lex_hits = run_lexical()["hits"]["hits"]
         else:  # auto — adaptive hybrid
@@ -411,7 +458,7 @@ class SearchService:
                 t0 = time.time()
                 exact_hits = self._exact(field, value, kind, filters, index=index_name)["hits"]["hits"]
                 timings["exact_ms"] = round((time.time() - t0) * 1000)
-                if not exact_hits and kind not in ("serial", "number", "document_id", "pan_buyer"):
+                if not exact_hits and kind == "partial_id":
                     route = "auto:lexical_fallback_after_exact_miss"
                     lex_hits = run_lexical()["hits"]["hits"]
             elif is_property:
@@ -452,44 +499,43 @@ class SearchService:
         # Queries that are all filler after constraint extraction (e.g. "all projects"
         # left over from "all projects except pune") carry their meaning in the filters;
         # token evidence has nothing to check, so the gate must not empty them.
-        if mode == "auto" and q and fused and not exact_hits and (set(words(q)) - FILLER):
+        query_tokens = words(q) if mode == "auto" and q and fused and not exact_hits else []
+        meaningful = set(query_tokens) - FILLER
+        if meaningful:
             accepted = []
-            negated = bool(NEGATION.intersection(words(q)))
-            meaningful_tokens = set(words(q)) - FILLER
-            place_vocab: set[str] = set()
-            for _h in fused:
-                place_vocab.update(place_words(_h["_source"]))
-            place_tokens = meaningful_tokens & place_vocab
-            missing_allowance = max(1, int(0.34 * len(meaningful_tokens))) if meaningful_tokens else 1
-            if fuzzy_place and any(fuzzy_place in place_words(hit["_source"]) for hit in fused):
+            negated = bool(NEGATION.intersection(query_tokens))
+            places_by_hit = [set(place_words(hit["_source"])) for hit in fused]
+            place_vocab = set().union(*places_by_hit)
+            place_tokens = meaningful & place_vocab
+            explicit_place = re.search(r"(?:in|at)\s+([a-z]{4,})[.,!?]?$", q, re.I) if is_property else None
+            if explicit_place and fuzzy_place:
+                place_tokens.add(fuzzy_place)
+            for token, locative in zip(query_tokens, query_tokens[1:]):
+                if locative in {"मध्ये", "मधील", "में"} and token.isascii() and token.isalpha():
+                    place_tokens.add(token)
+            if fuzzy_place in place_vocab:
                 fuzzy_place = None
-            for hit in fused:
+            elif fuzzy_place and any(_within_edits(fuzzy_place, word, 1) for word in place_vocab):
+                place_tokens.add(fuzzy_place)
+            missing_allowance = max(1, int(0.34 * len(meaningful)))
+            nonlatin_dominant = sum(ord(char) > 127 for char in original_q) > len(original_q) / 2
+            score_bar = 0.85 if nonlatin_dominant else SEMANTIC_EVIDENCE_SCORE
+            for hit, places in zip(fused, places_by_hit):
+                has_lexical = hit["bm25_rank"] is not None
+                place_ok = all(t in places or (
+                    t == fuzzy_place and has_lexical and any(_within_edits(t, word, 1) for word in places)
+                ) for t in place_tokens)
+                if not place_ok:
+                    continue
                 strong, specific, missing = evidence(
-                    q, hit["_source"], matches,
-                    # Fuzzy matching inside evidence() is restricted to place/person
-                    # vocabulary, so it is safe for property queries too (e.g.
-                    # vijayanagar~vijaynagar, villge~village place tokens).
-                    fuzzy=hit["bm25_rank"] is not None,
-                    fuzzy_place=fuzzy_place if hit["bm25_rank"] is not None else None,
+                    q, hit["_source"], matches, fuzzy=has_lexical and not is_property,
+                    fuzzy_place=fuzzy_place if has_lexical else None,
+                    query_tokens=query_tokens, candidate_places=places,
                 )
-                # Non-Latin-dominant queries can't token-match latin fields; for them a
-                # strong multilingual embedding score is itself the evidence (generic rule).
-                nonlatin_dominant = (
-                    sum(1 for c in original_q if ord(c) > 127) > max(len(original_q), 1) / 2
-                )
-                # Cross-script queries have no latin token evidence by construction, so a
-                # slightly lower cosine bar applies to them (0.85 ES-score ~= 0.70 cosine).
-                score_bar = 0.85 if nonlatin_dominant else SEMANTIC_EVIDENCE_SCORE
-                hit_place = place_words(hit["_source"])
-                place_ok = all(
-                    any(w == t or _within_edits(t, w, 1) for w in hit_place)
-                    for t in place_tokens
-                )
-                corroborated = (hit["knn_score"] or 0) >= score_bar and (
-                    nonlatin_dominant
-                    or (not negated and specific > 0 and missing <= missing_allowance and place_ok)
-                )
-                if (strong and place_ok) or corroborated:
+                corroborated = (not negated and (hit["knn_score"] or 0) >= score_bar and (
+                    nonlatin_dominant or (specific > 0 and missing <= missing_allowance)
+                ))
+                if strong or corroborated:
                     accepted.append(hit)
             if not accepted:
                 route += "+quality_gate:empty"
@@ -500,9 +546,15 @@ class SearchService:
     # -- public entry: single-profile or cross-index (both) search -------------
     def search(self, q: str, mode: str = "auto", filters: dict | None = None,
                size: int = 10, offset: int = 0, facets: bool = False,
-               index_scope: str = "both") -> dict:
+               index_scope: str | None = None) -> dict:
         t_start = time.time()
-        scopes = ["rv", "maharashtra"] if index_scope == "both" else [index_scope]
+        index_scope = index_scope or DEFAULT_SCOPE
+        if index_scope != "both" and index_scope not in PROFILES:
+            raise ValueError("Unknown index scope")
+        scopes = list(PROFILES) if index_scope == "both" else [index_scope]
+        exact = detect_exact(q) if index_scope == "both" and mode == "auto" else None
+        if exact and exact[2] in {"rera_registration", "rera_certificate"}:
+            scopes = ["maharashtra"]
         if len(scopes) == 1:
             fused, route, degraded, timings, facet_data, _exact = self._search_one(
                 scopes[0], q, mode=mode, filters=filters, facets=facets)
@@ -511,13 +563,20 @@ class SearchService:
                 h["source_index"] = scopes[0]
             merged = fused
         else:
-            from concurrent.futures import ThreadPoolExecutor
+            def search_profile(profile: str, *, fallback_only: bool = False):
+                return (profile,) + self._search_one(
+                    profile, q, mode=mode, filters=filters, facets=facets,
+                    defer_semantic_fallback=mode == "semantic" and not fallback_only,
+                    fallback_only=fallback_only,
+                )
 
-            with ThreadPoolExecutor(max_workers=2) as ex:
-                parts = list(ex.map(
-                    lambda p: (p,) + self._search_one(p, q, mode=mode, filters=dict(filters or {}), facets=facets),
-                    scopes,
-                ))
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                parts = list(executor.map(search_profile, scopes))
+                if mode == "semantic" and not any(part[1] for part in parts):
+                    initial = parts
+                    fallback = list(executor.map(lambda profile: search_profile(profile, fallback_only=True), scopes))
+                    parts = [(new[0], new[1], new[2], old[3] or new[3], {**old[4], **new[4]}, new[5], new[6])
+                             for old, new in zip(initial, fallback)]
             route = "both(" + ",".join(p[2] or "?" for p in parts) + ")"
             degraded = any(p[3] for p in parts)
             timings = {f"{p[0]}.{k}": v for p in parts for k, v in p[4].items()}
@@ -577,27 +636,20 @@ class SearchService:
 
     # -- refresh_interval control (testing-prototype load management) -------
     def _refresh_of(self, index_name: str) -> dict:
-        try:
-            body = getattr(self.client.indices.get_settings(index=index_name), "body", {})
-            value = body[index_name]["settings"]["index"].get("refresh_interval", "1s")
-        except Exception:
-            value = "1s"
+        body = self.client.indices.get_settings(index=index_name)
+        value = body[index_name]["settings"]["index"].get("refresh_interval", "1s")
         return {"index": index_name, "refresh_interval": value, "enabled": value not in ("-1", "-1s")}
 
     def get_refresh_interval(self) -> dict:
         indexes = {name: self._refresh_of(idx) for name, idx in PROFILES.items()}
-        primary = indexes.get("maharashtra") or next(iter(indexes.values()))
+        primary = indexes[DEFAULT_SCOPE]
         return {"index": primary["index"], "refresh_interval": primary["refresh_interval"],
                 "enabled": all(v["enabled"] for v in indexes.values()), "indexes": indexes}
 
     def set_refresh_interval(self, enabled: bool) -> dict:
-        # Startup sets 1s / shutdown sets -1 on BOTH profile indexes.
         for idx in PROFILES.values():
-            try:
-                self.client.indices.put_settings(
-                    index=idx, settings={"refresh_interval": "1s" if enabled else "-1"})
-            except Exception:
-                pass
+            self.client.indices.put_settings(
+                index=idx, settings={"refresh_interval": "1s" if enabled else "-1"})
         return self.get_refresh_interval()
 
     def health(self) -> dict:
@@ -607,12 +659,9 @@ class SearchService:
             try:
                 counts[name] = self.client.count(index=idx)["count"]
                 ok = True
-            except NotFoundError:
-                counts[name] = None
-                ok = True
             except Exception:
                 counts[name] = None
-        primary = counts.get("maharashtra")
-        return {"elasticsearch": ok, "index": PROFILES["maharashtra"], "doc_count": primary,
+        primary = counts[DEFAULT_SCOPE]
+        return {"elasticsearch": ok, "index": PROFILES[DEFAULT_SCOPE], "doc_count": primary,
                 "indexes": {n: {"index": i, "doc_count": counts.get(n)} for n, i in PROFILES.items()},
                 "embedder_loaded": self.embedder.loaded, "model": "intfloat/multilingual-e5-base (onnx int8, cpu)"}

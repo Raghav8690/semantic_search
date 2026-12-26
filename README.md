@@ -22,7 +22,9 @@ See the [project map](PROJECT_MAP.md) for the file inventory, indexing flow, and
 ## Run
 
 Run `make setup` and then `make dev` to start the UI and backend against the full-data benchmark index,
-`rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20`. Override it with `make dev SEMANTIC_INDEX=<search-index>`.
+`rv_vector_benchmark_dcad23b9c90c40769211934cf6314a20`. The other serving index is
+`maharashtra_rera_index`. `SEMANTIC_INDEX` selects the API default from those two names.
+The browser scope selector can also search both.
 The Vite proxy follows `BACKEND_PORT`. Use `make health` to see the running backend's actual index and document count.
 Set `ELASTICSEARCH_INDEX` in `.env` for source exports and pass `INDEX=<destination>` explicitly to `make index`.
 See `make help` for the preparation, export, and evaluation commands.

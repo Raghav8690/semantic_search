@@ -3,12 +3,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
 from backend.query_intent import concepts, evidence, explicit_identifier, extract_constraints
-from backend.search_service import SearchService, SearchUnavailable, detect_exact
+from backend.search_service import PROFILES, SearchService, SearchUnavailable, detect_exact
 from pipeline.index_pilot import INDEX_BODY, load_embedding_bundle
 from pipeline.search_document import build_search_document, embedding_row
 
@@ -19,6 +19,9 @@ def hit(doc_id, score=None, **fields):
 
 class SearchAccuracyTests(unittest.TestCase):
     def setUp(self):
+        default_scope = patch("backend.search_service.DEFAULT_SCOPE", "rv")
+        default_scope.start()
+        self.addCleanup(default_scope.stop)
         self.service = SearchService.__new__(SearchService)
         self.service._source_excludes = {"excludes": ["combined_vector"]}
         self.service.client = Mock()
@@ -117,7 +120,7 @@ class SearchAccuracyTests(unittest.TestCase):
         lexical, vector = [c.kwargs["body"] for c in self.service.client.search.call_args_list]
         filters = lexical["query"]["bool"]["filter"]
         self.assertEqual(filters, vector["knn"]["filter"]["bool"]["filter"])
-        self.assertIn({"range": {"market_value": {"lt": 5_000_000}}}, filters)
+        self.assertIn({"range": {"market_value": {"lt": 5_000_000, "gt": 0}}}, filters)
         self.assertIn({"term": {"year": "2022"}}, filters)
         self.assertEqual(extract_constraints("flat carpet area over 500 sq ft")[1], [])
 
@@ -154,9 +157,9 @@ class SearchAccuracyTests(unittest.TestCase):
         self.assertEqual(extract_constraints("market value between 40 and 60 thousand"),
                          ("", [{"range": {"market_value": {"gte": 40_000, "lte": 60_000}}}]))
         self.assertEqual(extract_constraints("under 2 million"),
-                         ("", [{"range": {"market_value": {"lt": 2_000_000}}}]))
+                         ("", [{"range": {"market_value": {"lt": 2_000_000, "gt": 0}}}]))
         self.assertEqual(extract_constraints("flat under 50 lakh"),
-                         ("flat", [{"range": {"market_value": {"lt": 5_000_000}}}]))
+                         ("flat", [{"range": {"market_value": {"lt": 5_000_000, "gt": 0}}}]))
         self.assertEqual(extract_constraints("900 sqft se kam"),
                          ("", [{"range": {"area_sq_feet": {"lt": 900}}}]))
         self.assertEqual(extract_constraints("within 500 to 850 square feet"),
@@ -252,10 +255,75 @@ class SearchAccuracyTests(unittest.TestCase):
         self.assertEqual(self.service.client.search.call_args.kwargs["body"]["timeout"], "3s")
         self.service.embedder.embed.assert_not_called()
 
-    def test_health_uses_one_count_and_no_ping(self):
+    def test_rera_filters_use_profile_fields_in_both_retrieval_branches(self):
+        self.responses([], [])
+        self.service.search(
+            "residential with parking and registered between 2018 and 2019",
+            filters={"district_name": ["Pune"], "min_market_value": 10_000_000},
+            index_scope="maharashtra",
+        )
+        lexical, vector = [request.kwargs["body"] for request in self.service.client.search.call_args_list]
+        clauses = lexical["query"]["bool"]["filter"]
+        self.assertEqual(clauses, vector["knn"]["filter"]["bool"]["filter"])
+        self.assertIn({"range": {"estimated_project_cost": {"gte": 10_000_000}}}, clauses)
+        self.assertIn({"range": {"approved_date": {"gte": "2018-01-01", "lte": "2019-12-31"}}}, clauses)
+        self.assertIn({"terms": {"project_type": ["Residential / Group Housing"]}}, clauses)
+        self.assertIn({"bool": {"should": [{"term": {"district": {"value": "Pune",
+                         "boost": 1, "case_insensitive": True}}}], "minimum_should_match": 1}}, clauses)
+
+    def test_negated_project_status_uses_must_not(self):
+        self.responses([])
+        result = self.service.search("not completed projects", index_scope="maharashtra")
+        body = self.service.client.search.call_args.kwargs["body"]
+        self.assertEqual(result["effective_route"], "auto:structured_filters")
+        self.assertEqual(body["query"]["bool"]["filter"],
+                         [{"bool": {"must_not": [{"terms": {"project_status": ["Completed"]}}]}}])
+
+    def test_rera_registration_and_certificate_route_to_rera_only(self):
+        for identifier, field in (("P52100016677", "project_reg_id"),
+                                  ("58161f82-fe53-4320-a154-7ce4157787ef", "certificate_id")):
+            with self.subTest(identifier=identifier):
+                self.responses([hit("match")])
+                self.service.client.search.reset_mock()
+                result = self.service.search(identifier, index_scope="both")
+                request = self.service.client.search.call_args.kwargs
+                self.assertEqual(request["index"], PROFILES["maharashtra"])
+                self.assertIn(field, request["body"]["query"]["bool"]["should"][0]["term"])
+                self.service.client.search.assert_called_once()
+                self.assertEqual(result["hits"][0]["source_index"], "maharashtra")
+        self.service.embedder.embed.assert_not_called()
+
+    def test_numeric_identifiers_reach_profile_specific_lookups(self):
+        self.responses([hit("rv-survey")])
+        result = self.service.search("71", index_scope="rv")
+        self.assertEqual(result["effective_route"], "exact:number")
+        self.responses([hit("rera-project")])
+        result = self.service.search("21008", index_scope="maharashtra")
+        should = self.service.client.search.call_args.kwargs["body"]["query"]["bool"]["should"]
+        self.assertIn({"term": {"project_id_num": {"value": 21008, "boost": 10}}}, should)
+
+    def test_semantic_both_uses_lexical_only_when_neither_index_has_vectors(self):
+        def search(**request):
+            if "knn" in request["body"]:
+                return {"hits": {"hits": [] if request["index"] == PROFILES["rv"]
+                                 else [hit("semantic-result", 0.9)]}}
+            self.fail("Lexical ran despite a vector result in the other index")
+        self.service.client.search.side_effect = search
+        result = self.service.search("parking", mode="semantic", index_scope="both")
+        self.assertEqual([item["_id"] for item in result["hits"]], ["semantic-result"])
+
+    def test_search_rejects_out_of_scope_targets_before_any_request(self):
+        with self.assertRaises(ValueError):
+            self.service.search("parking", index_scope="*")
+        with self.assertRaises(ValueError):
+            self.service._search_index({}, "_all")
+        self.service.client.search.assert_not_called()
+
+    def test_health_reads_only_both_allowed_indexes_without_ping(self):
         self.service.client.count.return_value = {"count": 200_034}
         self.assertEqual(self.service.health()["doc_count"], 200_034)
-        self.service.client.count.assert_called_once()
+        self.assertEqual(self.service.client.count.call_args_list,
+                         [call(index=index) for index in PROFILES.values()])
         self.service.client.ping.assert_not_called()
 
 
