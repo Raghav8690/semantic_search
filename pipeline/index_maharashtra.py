@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -23,6 +24,7 @@ import numpy as np  # noqa: E402
 from elasticsearch import helpers  # noqa: E402
 
 from export import get_client  # noqa: E402
+from pipeline.preprocess_maharashtra import embedding_line  # noqa: E402
 
 INDEX_BODY = {
     "settings": {"index": {"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "-1"}},
@@ -70,6 +72,20 @@ INDEX_BODY = {
 }
 
 
+def verify_passage_input(path: Path, metadata: dict, ids: list[str]) -> None:
+    if metadata.get("schema_version") != 1 or metadata.get("model") != "intfloat/multilingual-e5-base":
+        raise ValueError("Unexpected RERA vector bundle schema or model")
+    digest = hashlib.sha256()
+    with path.open(encoding="utf-8") as source:
+        for vector_id, line in zip(ids, source, strict=True):
+            doc = json.loads(line)
+            if doc["_id"] != vector_id:
+                raise ValueError("Vector IDs and input rows are not aligned")
+            digest.update(embedding_line(doc))
+    if digest.hexdigest() != metadata.get("input_sha256"):
+        raise ValueError("Vector bundle does not match the passage input")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", type=Path, default=Path("exports/maharashtra_rera_data/maharashtra_rera_preprocessed.jsonl"))
@@ -78,10 +94,15 @@ def main() -> None:
     ap.add_argument("--recreate", action="store_true", help="Drop the TARGET index if it exists (never the source)")
     args = ap.parse_args()
 
-    z = np.load(args.vectors, allow_pickle=False)
-    ids, vectors = z["ids"].tolist(), z["vectors"]
-    assert vectors.shape == (len(ids), 768), vectors.shape
+    with np.load(args.vectors, allow_pickle=False) as bundle:
+        ids, vectors = bundle["ids"].tolist(), bundle["vectors"]
+        if "metadata_json" in bundle:
+            verify_passage_input(args.input, json.loads(bundle["metadata_json"].item()), ids)
+    if vectors.shape != (len(ids), 768) or vectors.dtype != np.float32:
+        raise ValueError("Expected one float32 vector of length 768 per ID")
     row_of = {doc_id: i for i, doc_id in enumerate(ids)}
+    if len(row_of) != len(ids):
+        raise ValueError("Duplicate vector IDs")
     print(f"vectors: {vectors.shape} | ids unique={len(row_of)}")
 
     client = get_client()

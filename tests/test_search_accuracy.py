@@ -9,7 +9,9 @@ import numpy as np
 
 from backend.query_intent import concepts, evidence, explicit_identifier, extract_constraints
 from backend.search_service import PROFILES, SearchService, SearchUnavailable, detect_exact
+from pipeline.index_maharashtra import verify_passage_input
 from pipeline.index_pilot import INDEX_BODY, load_embedding_bundle
+from pipeline.preprocess_maharashtra import build_doc, embedding_line
 from pipeline.search_document import build_search_document, embedding_row
 
 
@@ -319,6 +321,15 @@ class SearchAccuracyTests(unittest.TestCase):
             self.service._search_index({}, "_all")
         self.service.client.search.assert_not_called()
 
+    def test_rera_search_redacts_legacy_result_text_but_preserves_ids(self):
+        certificate = "58161f82-fe53-4320-a154-7ce4157787ef"
+        self.responses([hit("project", project_address="Desk +91 98765 43210 abcde1234f",
+                            certificate_id=certificate)])
+        result = self.service.search(certificate, index_scope="maharashtra")
+        source = result["hits"][0]["_source"]
+        self.assertEqual(source["project_address"], "Desk")
+        self.assertEqual(source["certificate_id"], certificate)
+
     def test_health_reads_only_both_allowed_indexes_without_ping(self):
         self.service.client.count.return_value = {"count": 200_034}
         self.assertEqual(self.service.health()["doc_count"], 200_034)
@@ -354,6 +365,28 @@ class PassageTests(unittest.TestCase):
         self.assertNotIn("ABCDE1234F", doc["search_text"])
         self.assertNotIn("Other Information:", doc["search_text"])
         self.assertFalse(set(doc) - set(INDEX_BODY["mappings"]["properties"]))
+
+    def test_rera_preprocessing_scrubs_contact_identifiers_with_missing_nested_fields(self):
+        doc = build_doc({"project_address": "Desk +91 98765 43210 abcde1234f",
+                         "pincode": "411018", "project_reg_id": "P52100016677"})
+        self.assertEqual(doc["project_address"], "Desk")
+        self.assertNotIn("abcde1234f", doc["search_text"])
+        self.assertNotIn("98765", doc["search_text"])
+        self.assertEqual(doc["project_reg_id"], "P52100016677")
+        self.assertEqual(doc["pincode"], "411018")
+
+    def test_rera_bundle_provenance_checks_passages_before_ingest(self):
+        row = {"_id": "42", "search_text": "Clean passage", "project_name": "Project"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "docs.jsonl"
+            path.write_text(json.dumps(row) + "\n")
+            metadata = {"schema_version": 1, "model": "intfloat/multilingual-e5-base",
+                        "input_sha256": hashlib.sha256(embedding_line(row)).hexdigest()}
+            verify_passage_input(path, metadata, ["42"])
+            row["search_text"] = "Different passage"
+            path.write_text(json.dumps(row) + "\n")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                verify_passage_input(path, metadata, ["42"])
 
     def test_negated_and_ambiguous_bedroom_counts_stay_unknown(self):
         for text in ("Not a 2 BHK unit", "1 BHK and 2 BHK units"):

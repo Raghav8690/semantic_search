@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from export import get_client  # noqa: E402
 from pipeline.embedder import E5Embedder  # noqa: E402
+from pipeline.preprocess_maharashtra import redact_document  # noqa: E402
 from pipeline.search_document import normalized_identifier, normalized_text  # noqa: E402
 from backend.query_intent import (  # noqa: E402
     FILLER, NEGATION, PLACE_ALIAS_FIELDS, PLACE_NAME_FIELDS, SQFT_PER_SQM, _within_edits, concepts,
@@ -599,6 +600,9 @@ class SearchService:
                 for h in merged:
                     h["rrf"] = h["cross_rrf"]
 
+        page = merged[offset:offset + size]
+        page = [{**hit, "_source": redact_document(hit["_source"])}
+                if hit["source_index"] == "maharashtra" else hit for hit in page]
         result = {
             "query": q,
             "mode_requested": mode,
@@ -611,7 +615,7 @@ class SearchService:
             "total_in_window": len(merged),
             "offset": offset,
             "size": size,
-            "hits": merged[offset:offset + size],
+            "hits": page,
         }
         if facets and facet_data:
             result["facets"] = facet_data

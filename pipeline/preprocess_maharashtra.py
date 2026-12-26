@@ -20,19 +20,48 @@ import json
 import re
 from pathlib import Path
 
-PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
+PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.I)
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b")
 AADHAAR_RE = re.compile(r"\b\d{4}\s?\d{4}\s?\d{4}\b")
+
+MOBILE_RE = re.compile(r"(?<!\w)(?:\+91[ .-]*)?(?:[6-9]\d{4}[ .-]?\d{5}|[6-9]\d{2}[ .-]\d{3}[ .-]\d{4})(?!\w)")
+TEXT_FIELDS = (
+    "search_text", "project_name", "advertised_building_names", "building_names", "building_statuses",
+    "project_type", "project_status", "promoter_name", "promoter_type", "partner_names",
+    "professionals", "amenities", "unit_types", "project_address", "village", "street",
+    "locality", "city", "district",
+)
+
+
+def redact_text(text: str) -> str:
+    redacted = text
+    for pattern in (PAN_RE, EMAIL_RE, AADHAAR_RE, MOBILE_RE):
+        redacted = pattern.sub(" ", redacted)
+    return " ".join(redacted.split()) if redacted != text else text
+
+
+def redact_document(doc: dict) -> dict:
+    """Scrub human-readable RERA fields without altering lookup keys or numeric data."""
+    redacted = doc.copy()
+    for field in TEXT_FIELDS:
+        value = doc.get(field)
+        if isinstance(value, str):
+            redacted[field] = redact_text(value)
+        elif isinstance(value, list):
+            redacted[field] = [redact_text(item) if isinstance(item, str) else item for item in value]
+    return redacted
+
+
+def embedding_line(doc: dict) -> bytes:
+    row = {"_id": doc["_id"], "search_text": doc["search_text"]}
+    return (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def clean_ws(text) -> str:
     if text in (None, ""):
         return ""
     s = str(text).replace("\xa0", " ")
-    s = PAN_RE.sub(" ", s)
-    s = EMAIL_RE.sub(" ", s)
-    s = AADHAAR_RE.sub(" ", s)
-    return re.sub(r"\s+", " ", s).strip(" ,;")
+    return " ".join(redact_text(s).split()).strip(" ,;")
 
 
 def dig(obj, *path):
@@ -57,7 +86,7 @@ def flatten(v):
 
 def distinct(values, limit=None):
     seen, out = set(), []
-    for v in values:
+    for v in flatten(values):
         s = clean_ws(v)
         if s and s.lower() not in seen:
             seen.add(s.lower())
